@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { chmod, readFile, writeFile } from "node:fs/promises";
+import { addMissingDemoSeedConfig } from "./seed-policy";
 
 const postgresPort = "55432";
 const databasePassword = randomBytes(24).toString("base64url");
 const secret = randomBytes(32).toString("base64url");
+const demoSeedPassword = randomBytes(24).toString("base64url");
 const databaseUrl = new URL(`postgresql://promopilot@localhost:${postgresPort}/promopilot`);
 databaseUrl.password = databasePassword;
 const contents = [
@@ -11,6 +13,8 @@ const contents = [
   `POSTGRES_PORT=${postgresPort}`,
   `POSTGRES_PASSWORD=${databasePassword}`,
   `NEXTAUTH_SECRET=${secret}`,
+  "DEMO_SEED_ENABLED=true",
+  `DEMO_SEED_PASSWORD=${demoSeedPassword}`,
   "",
 ].join("\n");
 
@@ -26,7 +30,8 @@ try {
       if (!urlLine) throw new Error(".env neobsahuje DATABASE_URL; soubor nebyl změněn.");
       const currentUrl = new URL(urlLine.slice("DATABASE_URL=".length));
       currentUrl.port = postgresPort;
-      const retainedLines = existing
+      const withDemoSeedConfig = addMissingDemoSeedConfig(existing, demoSeedPassword);
+      const retainedLines = withDemoSeedConfig
         .split(/\r?\n/)
         .filter((line) => !line.startsWith("DATABASE_URL=") && !line.startsWith("POSTGRES_PORT="));
       const repaired = [`DATABASE_URL=${currentUrl.toString()}`, `POSTGRES_PORT=${postgresPort}`, ...retainedLines].join("\n");

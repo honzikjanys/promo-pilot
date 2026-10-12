@@ -1,9 +1,10 @@
 import { hash } from "bcryptjs";
 import { Pool } from "pg";
+import { demoSeedCompletionMessage, demoUserUpsertSql, resolveDemoSeedConfig } from "./seed-policy";
 
-const demoPassword = "DemoPromo-2026!";
+const { databaseUrl, demoPassword } = resolveDemoSeedConfig(process.env);
 const passwordHash = await hash(demoPassword, 12);
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({ connectionString: databaseUrl });
 
 const clients = [
   { slug: "demo-northstar", organization: "Northstar Foods s.r.o.", workspace: "Northstar Foods", email: "kam@northstar.local", name: "Alex Novotny", code: "NS-DEMO-001" },
@@ -34,12 +35,7 @@ try {
       }
 
       const userResult = await connection.query<{ id: string }>(
-        `INSERT INTO users (email, password_hash, display_name)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO UPDATE
-           SET password_hash = EXCLUDED.password_hash,
-               display_name = EXCLUDED.display_name
-         RETURNING id`,
+        demoUserUpsertSql,
         [client.email, passwordHash, client.name],
       );
       await connection.query(
@@ -90,9 +86,7 @@ try {
       connection.release();
     }
   }
-  console.log("Vytvořen syntetický seed dvou izolovaných klientských workspace.");
-  console.log(`Pouze pro lokální vývoj: ${clients.map((client) => client.email).join(", ")} / ${demoPassword}`);
-  console.log("Demo heslo nikdy nepoužívejte pro nasazení.");
+  console.log(demoSeedCompletionMessage(clients.map((client) => client.email)));
 } finally {
   await pool.end();
 }

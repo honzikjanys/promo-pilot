@@ -1,6 +1,13 @@
 # Parta agentů pro VS Code + GitHub Copilot
 Připraveno 12. 10. 2026. Výchozí setup: jeden LEAD a tři specialisté. Soubory `.agent.md` obsahují zároveň konfiguraci i „soul“ (roli, zásady, pracovní postup a formát výsledku). Samostatný `SOUL.md` není nutný a VS Code jej automaticky nepřebírá jako definici agenta.
 
+## Lokální demo data
+`npm run local:setup` vytvoří nový `.env` s náhodným lokálním `DEMO_SEED_PASSWORD` a `DEMO_SEED_ENABLED=true`. Příkaz tajné hodnoty nevypisuje. Pokud `.env` už existuje a potřebujete opravit port databáze, spusťte `npm run local:setup -- --repair-database-port`. Repair zachová stávající řádky a hodnoty; chybějící `DEMO_SEED_ENABLED=true` a náhodné `DEMO_SEED_PASSWORD` doplní, ale již nastavené demo hodnoty nepřepíše.
+
+Pro zapnutí seede ve stávající instalaci otevřete `.env` v editoru, nastavte `DEMO_SEED_ENABLED=true` (přepište případné `false`) a uložte. Heslo najdete jako hodnotu `DEMO_SEED_PASSWORD` ve stejném lokálním `.env`; přečtěte ho přímo v editoru při přihlášení, nevypisujte ho příkazem ani jej nesdílejte.
+
+`npm run db:seed` vyžaduje `NODE_ENV` jiné než `production`, `DEMO_SEED_ENABLED=true`, neprázdné `DEMO_SEED_PASSWORD` a PostgreSQL na `localhost`, `127.0.0.1` nebo `::1`. Seed vypíše e-mail demo účtů, nikoli heslo. Opakovaný seed existujícím účtům heslo nezmění.
+
 ## 1. Instalace ve Windows
 1. Aktualizuj VS Code a dostupné Copilot rozšíření. Přihlas se stejným GitHub účtem, na kterém máš Copilot Pro+. V účtu ověř, že Copilot funguje a nabízí modely.
 2. Nainstaluj Git, pokud ho nemáš. Otevři ve VS Code složku skutečného projektu (File → Open Folder), ideálně kořen Git repozitáře. Používej vývojovou větev.
