@@ -112,6 +112,35 @@ describe("demo seed policy", () => {
     }
   });
 
+  it("rejects a valid non-PostgreSQL DATABASE_URL before modifying .env without disclosing credentials", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "promopilot-local-setup-"));
+    const envPath = join(directory, ".env");
+    const username = "fake-https-user";
+    const credential = "fake-https-password";
+    const nonPostgresUrl = `https://${username}:${credential}@localhost:8443/promopilot`;
+    const originalContents = `DATABASE_URL=${nonPostgresUrl}\nPOSTGRES_PORT=5432\nPOSTGRES_PASSWORD=unchanged-test-value\n`;
+    const setupScript = fileURLToPath(new URL("../scripts/local-setup.ts", import.meta.url));
+    const tsxLoader = import.meta.resolve("tsx");
+
+    try {
+      await writeFile(envPath, originalContents, "utf8");
+      const result = spawnSync(process.execPath, ["--import", tsxLoader, setupScript, "--repair-database-port"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      const output = `${result.stdout}\n${result.stderr}`;
+
+      expect(result.status).toBe(1);
+      expect(output).toContain("DATABASE_URL v .env musí být PostgreSQL URL; soubor nebyl změněn.");
+      expect(output).not.toContain(username);
+      expect(output).not.toContain(credential);
+      expect(output).not.toContain(nonPostgresUrl);
+      expect(await readFile(envPath, "utf8")).toBe(originalContents);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("accepts an explicitly enabled local configuration without logging credentials", () => {
     const config = resolveDemoSeedConfig(localEnvironment);
 

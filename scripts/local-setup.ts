@@ -34,6 +34,9 @@ try {
       } catch {
         throw new Error("DATABASE_URL v .env není platná URL; soubor nebyl změněn. Opravte ji a spusťte opravu znovu.");
       }
+      if (currentUrl.protocol !== "postgres:" && currentUrl.protocol !== "postgresql:") {
+        throw new Error("DATABASE_URL v .env musí být PostgreSQL URL; soubor nebyl změněn.");
+      }
       currentUrl.port = postgresPort;
       const withDemoSeedConfig = addMissingDemoSeedConfig(existing, demoSeedPassword);
       const retainedLines = withDemoSeedConfig
