@@ -1,3 +1,5 @@
+import { Client } from "pg";
+
 export const demoUserUpsertSql = `INSERT INTO users (email, password_hash, display_name)
   VALUES ($1, $2, $3)
   ON CONFLICT (email) DO UPDATE
@@ -46,12 +48,12 @@ export function resolveDemoSeedConfig(environment: NodeJS.ProcessEnv): {
     if (parsedUrl.protocol !== "postgres:" && parsedUrl.protocol !== "postgresql:") {
       throw new Error();
     }
-    databaseHost = parsedUrl.hostname.toLowerCase();
+    databaseHost = new Client({ connectionString: databaseUrl }).host.toLowerCase();
   } catch {
     throw new Error("Demo seed vyžaduje platnou lokální PostgreSQL DATABASE_URL.");
   }
 
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(databaseHost)) {
+  if (!["localhost", "127.0.0.1", "::1"].includes(databaseHost)) {
     throw new Error("Demo seed lze spustit pouze proti lokální PostgreSQL databázi.");
   }
 

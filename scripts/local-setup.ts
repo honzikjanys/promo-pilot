@@ -28,7 +28,12 @@ try {
       const existing = await readFile(".env", "utf8");
       const urlLine = existing.split(/\r?\n/).find((line) => line.startsWith("DATABASE_URL="));
       if (!urlLine) throw new Error(".env neobsahuje DATABASE_URL; soubor nebyl změněn.");
-      const currentUrl = new URL(urlLine.slice("DATABASE_URL=".length));
+      let currentUrl: URL;
+      try {
+        currentUrl = new URL(urlLine.slice("DATABASE_URL=".length));
+      } catch {
+        throw new Error("DATABASE_URL v .env není platná URL; soubor nebyl změněn. Opravte ji a spusťte opravu znovu.");
+      }
       currentUrl.port = postgresPort;
       const withDemoSeedConfig = addMissingDemoSeedConfig(existing, demoSeedPassword);
       const retainedLines = withDemoSeedConfig

@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import {
@@ -63,7 +68,48 @@ describe("demo seed policy", () => {
       ...localEnvironment,
       DATABASE_URL: "postgresql://user:secret@db.example.test/app",
     })).toThrow();
+    expect(() => resolveDemoSeedConfig({
+      ...localEnvironment,
+      DATABASE_URL: "postgresql://user:secret@localhost/app?host=remote.example.test",
+    })).toThrow("Demo seed lze spustit pouze proti lokální PostgreSQL databázi.");
     expect(() => resolveDemoSeedConfig({ ...localEnvironment, DEMO_SEED_PASSWORD: " " })).toThrow();
+  });
+
+  it.each([
+    "postgresql://promopilot:local@localhost:55432/promopilot",
+    "postgresql://promopilot:local@127.0.0.1:55432/promopilot",
+    "postgresql://promopilot:local@[::1]:55432/promopilot",
+  ])("accepts pg-supported local host %s", (databaseUrl) => {
+    expect(resolveDemoSeedConfig({ ...localEnvironment, DATABASE_URL: databaseUrl }).databaseUrl).toBe(databaseUrl);
+  });
+
+  it("does not disclose a malformed DATABASE_URL or modify the existing .env during repair", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "promopilot-local-setup-"));
+    const envPath = join(directory, ".env");
+    const username = "fake-seed-user";
+    const credential = "fake-seed-password";
+    const invalidUrl = `postgresql://${username}:${credential}@[invalid]/promopilot`;
+    const originalContents = `DATABASE_URL=${invalidUrl}\nPOSTGRES_PASSWORD=unchanged-test-value\n`;
+    const setupScript = fileURLToPath(new URL("../scripts/local-setup.ts", import.meta.url));
+    const tsxLoader = import.meta.resolve("tsx");
+
+    try {
+      await writeFile(envPath, originalContents, "utf8");
+      const result = spawnSync(process.execPath, ["--import", tsxLoader, setupScript, "--repair-database-port"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      const output = `${result.stdout}\n${result.stderr}`;
+
+      expect(result.status).toBe(1);
+      expect(output).toContain("DATABASE_URL v .env není platná URL; soubor nebyl změněn.");
+      expect(output).not.toContain(username);
+      expect(output).not.toContain(credential);
+      expect(output).not.toContain(invalidUrl);
+      expect(await readFile(envPath, "utf8")).toBe(originalContents);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("accepts an explicitly enabled local configuration without logging credentials", () => {
