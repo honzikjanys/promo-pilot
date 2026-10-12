@@ -1,0 +1,11 @@
+# Zadání specialistovi
+- ID úkolu:
+- Cíl a kontext:
+- Relevantní soubory a aktuální revize:
+- Akceptační kritéria:
+- Povolené akce: analýza / implementace / testy
+- Soubory ve vlastnictví agenta:
+- Soubory mimo rozsah:
+- API kontrakt a závislosti:
+- Příkazy ověření:
+- Výstup: závěr, soubory, kontroly, problémy, další krok

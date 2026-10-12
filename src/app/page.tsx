@@ -1,0 +1,79 @@
+import Link from "next/link";
+import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
+import { PromotionForm } from "@/app/promotions/promotion-form";
+import { SignOutButton } from "@/app/sign-out-button";
+import { authOptions } from "@/lib/auth";
+import { database } from "@/lib/db";
+import { listPromotions, listWorkspaces } from "@/lib/promotion-service";
+
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ workspace?: string }>;
+}) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) redirect("/login");
+  const workspaces = await listWorkspaces(database, session.user.id);
+  const requested = (await searchParams).workspace;
+  const workspace = workspaces.find((item) => item.id === requested) ?? workspaces[0];
+  const promotions = workspace
+    ? await listPromotions(database, session.user.id, workspace.id)
+    : [];
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <Link className="wordmark" href="/">Promo<span>Pilot</span></Link>
+        <div className="account-tools">
+          <span>{session.user.name ?? session.user.email}</span>
+          <SignOutButton />
+        </div>
+      </header>
+      <div className="workspace-bar">
+        <span className="eyebrow">KLIENTSKÝ PROSTOR</span>
+        {workspaces.length > 1 ? (
+          <form action="/" method="get">
+            <label className="visually-hidden" htmlFor="workspace">Vybrat pracovní prostor</label>
+            <select id="workspace" name="workspace" defaultValue={workspace?.id} onChange={(event) => event.currentTarget.form?.requestSubmit()}>
+              {workspaces.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </form>
+        ) : <strong>{workspace?.name ?? "Bez pracovního prostoru"}</strong>}
+      </div>
+      <div className="content">
+        {!workspace ? (
+          <section className="empty-state"><h1>Nemáte přidělený pracovní prostor</h1><p>Požádejte správce klienta o přístup.</p></section>
+        ) : (
+          <>
+            <section className="page-heading">
+              <div><p className="eyebrow">PLÁNOVÁNÍ</p><h1>Promo akce</h1></div>
+              <span className="count-label">{promotions.length} {promotions.length === 1 ? "koncept" : "konceptů"}</span>
+            </section>
+            <section className="promotion-list" aria-label="Koncepty promo akcí">
+              {promotions.length === 0 ? (
+                <div className="empty-state"><h2>Zatím tu nejsou žádné koncepty</h2><p>Vytvořte první akci pro tento pracovní prostor.</p></div>
+              ) : promotions.map((promotion) => (
+                <Link className="promotion-row" href={`/promotions/${promotion.id}`} key={promotion.id}>
+                  <span className="promotion-code">{promotion.code}</span>
+                  <span className="promotion-main"><strong>{promotion.title}</strong><span>{promotion.productName}</span></span>
+                  <span className="promotion-type">{promotion.type}</span>
+                  <span className="promotion-date">{new Intl.DateTimeFormat("cs-CZ").format(new Date(`${promotion.startDate}T12:00:00`))} – {new Intl.DateTimeFormat("cs-CZ").format(new Date(`${promotion.endDate}T12:00:00`))}</span>
+                  <span className="status status-draft">Koncept</span>
+                </Link>
+              ))}
+            </section>
+            {workspace.role === "reader" ? (
+              <p className="muted read-only-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
+            ) : (
+              <section className="create-section">
+                <div className="section-heading"><p className="eyebrow">NOVÁ AKCE</p><h2>Vytvořit koncept</h2></div>
+                <PromotionForm workspaceId={workspace.id} />
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

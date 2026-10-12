@@ -1,0 +1,42 @@
+# Akceptační matice PromoPilot
+
+Stav je průběžný. `Plánováno` znamená, že kritérium ještě není implementováno ani ověřeno. Ověření vyžaduje konkrétní testovací důkaz; plán nebo dokumentace se za splnění funkčního kritéria nepovažují.
+
+| ID | Očekávaný výsledek | Implementace / test | Stav |
+|---|---|---|---|
+| AC01 | Klient A nemůže načíst detail, soubor, export, import ani komentář klienta B změnou ID. | Tenant izolace všech endpointů a souborů; integration tests. | Plánováno |
+| AC02 | CDU dostane výchozí dotazník; úprava kopie nemění šablonu. | Template version + action snapshot; regression test. | Plánováno |
+| AC03 | Změna typu nepřepíše vlastní otázky bez potvrzení. | Explicitní preview/confirmation; UI test. | Plánováno |
+| AC04 | Podmíněná povinnost funguje v náhledu a cyklus nelze publikovat. | Deklarativní validátor podmínek; unit tests. | Plánováno |
+| AC05 | Schválení patří revizi; změna prodejen vyžádá nové schválení a stará revize zůstane účinná. | Immutable revision/workflow integration test. | Plánováno |
+| AC06 | Souběžní editoři tiše nepřepíší schválenou verzi. | Expected version / If-Match; concurrency test. | Plánováno |
+| AC07 | Chybějící schvalovatel blokuje odeslání; autor neobchází zákaz samoschválení. | Route resolution + authorization tests. | Plánováno |
+| AC08 | Agentura nemůže exportovat neschválenou nebo nepřijatou revizi. | Authorization guard on preview/generation/download; test. | Plánováno |
+| AC09 | Export zachová kódy, EAN, diakritiku, přesah měsíce a revizi dotazníku. | Versioned profiles and synthetic XLSX round-trip test. | Plánováno |
+| AC10 | Stažení neznamená nahrání; potvrzení staré dávky neoznačí novější revizi. | Immutable export items and acknowledgement test. | Plánováno |
+| AC11 | Historický export po změně akce vrací totožné bytes a hash. | Private immutable artifact + hash test. | Plánováno |
+| AC12 | Nepodporovaná aktualizace/zrušení blokuje automatický export s vysvětlením. | Profile capability validation; tests. | Plánováno |
+| AC13 | Identický import neduplikuje observations; starší kontrola nepřepíše novější. | Idempotency/current-state resolution tests. | Plánováno |
+| AC14 | Oprava stejného externího ID zachová audit; konfliktní čas nemá náhodného vítěze. | Correction lineage and conflict tests. | Plánováno |
+| AC15 | Neznámá prodejna/status a cizí klient jsou viditelné chyby před commitem. | Import preview validation tests. | Plánováno |
+| AC16 | Absence/nula/UNKNOWN vedou k N/A či neověřeno, nikoli OK. | Metrics boundary tests. | Plánováno |
+| AC17 | Změna panelu neovlivní snapshot přijaté akce. | Panel revision and promotion snapshot test. | Plánováno |
+| AC18 | Interní komentář není dostupný klientovi přes API, export, notifikaci ani vyhledávání. | Visibility authorization tests. | Plánováno |
+| AC19 | Vypnutí integrace neblokuje plánování, schvalování, export ani import. | Integration-disabled end-to-end test. | Plánováno |
+| AC20 | Mock integrace se nezobrazuje jako produkčně připojený SalesApp. | UI/configuration test and copy review. | Plánováno |
+| AC21 | Uzavření problému bez nové kontroly nemění poslední pozorovaný status. | Issue/observation separation test. | Plánováno |
+| AC22 | Frekvence při návštěvě bez dat návštěv nevytváří domyšlené porušení. | Frequency evaluation boundary test. | Plánováno |
+| AC23 | Soubor je privátní; formule a malicious upload jsou bezpečně odmítnuty/ošetřeny. | Authorization, content validation, export injection tests. | Plánováno |
+| AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Clean-environment operational smoke/restore test. | Plánováno |
+| AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Revision snapshot regression test. | Plánováno |
+| AI-D02 | Více důvodů a původní text se uchovají bez duplicitního počítání kontroly. | Observation/reason persistence test. | Plánováno |
+| AI-D03 | observed_at a received_at jsou oddělené; oprava zachová původní záznam i pořadí dostupnosti. | Provenance/correction test. | Plánováno |
+| AI-D04 | Absence, UNKNOWN, nula a NOT_APPLICABLE se liší; minimální import funguje. | Nullable/status/import compatibility tests. | Plánováno |
+| AI-D05 | Náprava má historii a hypotéza není potvrzená příčina. | Issue event and cause labeling tests. | Plánováno |
+| AI-D06 | Budoucí sales/cost datasety rozlišují grain, jednotky, měny a sell-in/out. | `docs/AI_DATA_MODEL.md` contract review. | Plánováno |
+| AI-D07 | Rozšířená data respektují tenant a visibility, také u externích referencí. | Authorization tests and schema review. | Plánováno |
+| AI-D08 | Není AI runtime, forecast, trénování, automatické doporučení ani AI UI. | Dependency/source/UI scan at release gate. | Plánováno |
+
+## Externí kompatibilita
+
+Produkční Excel importní kontrakt ani SalesApp API nejsou poskytnuty. Referenční profil je pracovní a musí zůstat viditelně označen jako neověřený. AC09/AC12 produkční kompatibilita zůstává neověřená do potvrzení provozovatelem cílového importu; lokální syntetické testy ověřují pouze náš kontrakt.

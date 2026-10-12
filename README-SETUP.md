@@ -1,0 +1,86 @@
+# Parta agentů pro VS Code + GitHub Copilot
+Připraveno 12. 10. 2026. Výchozí setup: jeden LEAD a tři specialisté. Soubory `.agent.md` obsahují zároveň konfiguraci i „soul“ (roli, zásady, pracovní postup a formát výsledku). Samostatný `SOUL.md` není nutný a VS Code jej automaticky nepřebírá jako definici agenta.
+
+## 1. Instalace ve Windows
+1. Aktualizuj VS Code a dostupné Copilot rozšíření. Přihlas se stejným GitHub účtem, na kterém máš Copilot Pro+. V účtu ověř, že Copilot funguje a nabízí modely.
+2. Nainstaluj Git, pokud ho nemáš. Otevři ve VS Code složku skutečného projektu (File → Open Folder), ideálně kořen Git repozitáře. Používej vývojovou větev.
+3. Rozbal balíček mimo projekt. Obsah `agent-party` zkopíruj do kořene projektu: `.github` a `docs/ai`. Pokud stejné soubory již existují, sluč pravidla ručně; nepřepisuj týmové nastavení. Nezakládej novou `.github` uvnitř existující `.github`.
+4. Vyplň `docs/ai/PROJECT.md`. Přesné příkazy může nejprve zjistit LEAD v bootstrap úkolu níže. Tajné hodnoty sem nepatří.
+5. Ulož soubory. Pokud se agenti neobjeví, spusť Ctrl+Shift+P → Developer: Reload Window.
+6. Ctrl+Shift+P → Chat: Open Agents window. New Session → vyber složku projektu. V Session Target vyber Copilot; v nabídce agentů LEAD. V Customizations → Agents ověř čtyři definice.
+7. Pokud Agents Window není v tvé instalaci dostupné, použij Chat vedle editoru. Pro přesně definované VS Code nástroje zvol Local harness, pokud jej tvoje verze nabízí. Názvy a dostupnost ovládacích prvků závisejí na verzi a harnessu.
+
+## 2. Nástroje a rozdíly mezi harnessy
+Balíček používá VS Code skupiny nástrojů `read`, `search`, `edit`, `execute`, `agent`. Nejvýslovněji je lze kontrolovat v Local session. LEAD má delegování; specialisté další agenty nespouštějí. QUALITY má terminál a editaci pro testy; DEVELOPER pro implementaci; jejich omezení na konkrétní soubory jsou instrukce, nikoli systémová izolace.
+V Local otevři Configure Tools a ověř Run Subagent (`agent/runSubagent`), čtení, hledání, editaci a terminál. Pokud chybí terminál, přidej skutečný nástroj z nabídky daného harnessu do frontmatteru přes editor Customizations; názvy nevymýšlej. Nedostupné nástroje VS Code ignoruje.
+Copilot v Agents Window deleguje přes Copilot SDK. Podpora konfigurace/nástrojů se může lišit od Local; proveď smoke test. Při chybě použij Local pro toto orchestrace schéma, nebo vytvoř agentovi konfiguraci přes Customizations z aktuálně nabízených nástrojů. Nezapínej historické experimentální přepínače z náhodných návodů. Tento balíček nevyžaduje CLI, MCP, další API klíče ani automatické schvalování příkazů.
+Soubor `.github/copilot-instructions.md` poskytuje společná pravidla. Agentní těla je navíc výslovně požadují přečíst. Automatické zohlednění ověř bootstrapem; při potřebě připoj soubor jako kontext.
+
+## 3. Modely a náklady
+V agentních souborech záměrně není `model`: použij model dostupný v tvém pickeru. Pro LEAD zvol schopný model pro uvažování, pro implementaci model pro kód, pro review můžeš vybrat jiný dostupný model. Dostupnost a účtování ověř ve svém účtu; Pro+ neznamená neomezenou agentní práci.
+Pokud chceš model fixovat, přidej do YAML např. `model: 'PŘESNÝ NÁZEV Z PICKERU'` a nahraď zástupný text. Ověř samostatně i subagentní běh. V Local může být volba omezena cenovou třídou hlavního modelu.
+Volitelně v Local nastav `chat.subagents.showCreditUsage` na true pro viditelnost využití. `chat.subagents.allowInvocationsFromSubagents` ponech false; pro tento setup rekurze nemá přínos. Settings JSON slučuj s existujícím nastavením, ne nahrazuj celý soubor.
+Pro drobnou opravu stačí LEAD. Pro běžnou funkci použij LEAD + DEVELOPER + QUALITY. Nepovolávej všechny čtyři ke každému úkolu.
+
+## 4. První ověření konfigurace
+Vyber LEAD a vlož:
+```
+Ověř bootstrap této party. Zatím neměň produkční kód.
+Přečti společné instrukce a PROJECT.md. Zjisti skutečný stack a příkazy.
+Použij DEVELOPER jako skutečného subagenta k read-only mapě projektu.
+Použij QUALITY jako skutečného subagenta ke kontrole současného rozsahu testů.
+Vrať jejich jména a konkrétní výsledky. Pokud delegování není dostupné,
+přiznej to a uveď chybějící nástroj. Po jejich dokončení doplň PROJECT.md
+jen ověřenými fakty a označ neznámé hodnoty.
+```
+Úspěch: vidíš skutečná volání subagentů, vrácené soubory odpovídají repozitáři a plán obsahuje reálné příkazy. Samotné tvrzení „zapojil jsem architekta“ nestačí. Následně zadej malou funkci na vývojové větvi a sleduj diff i provedené kontroly.
+
+## 5. Každodenní zadání
+```
+LEAD, implementuj [funkci]. Uživatel musí být schopen [výsledek].
+Akceptační kritéria: [3–5 konkrétních bodů].
+Omezení: [kompatibilita, rozsah, rozpočet].
+Použij relevantní specialisty, testy a nezávislé review.
+Ve společném stromu implementuj postupně. Dokonči lokální ověření,
+vrať přehled změn a omezení. Bez push, merge a deploy.
+```
+Pro SalesApp Vision například: „Přidej ruční opravu rozpoznaného produktu u označeného boxu na fotografii regálu. Ověř nejprve existující datový model a API. Výběr musí zachovat box, změna se má uložit, chyba uložení nesmí ztratit původní stav a nesmí dovolit přístup do jiného projektu.“ Doplnit skutečné akceptační podmínky produktu.
+Pro chybu napiš reprodukci, očekávané/chybné chování a log bez tajných údajů. Pro SQL přidej schéma, verzi MySQL, velikost tabulek a dostupné EXPLAIN.
+
+## 6. Spolupráce a souběžné sessions
+Výchozí tok: LEAD upřesní zadání a navrhne kontrakty → DEVELOPER implementuje → QUALITY otestuje a zkontroluje → DEVELOPER opraví nálezy → LEAD ověří integraci. DEVOPS vstupuje při změně prostředí či vydání.
+Role nejsou čtyři trvale běžící procesy. Agent je instrukční konfigurace; LEAD spouští specialisty podle úkolu. Handoffs jsou tlačítka pro přepnutí role, ne autonomní koordinace. Balíček proto nespoléhá na jejich automatické řetězení.
+Pro paralelní implementaci použij samostatné worktrees. Příklad v terminálu z čistého hlavního repozitáře (názvy musí být volné):
+```powershell
+git worktree add ../project-ui -b ai/ui
+git worktree add ../project-api -b ai/api
+```
+Nejprve měj konfiguraci party v commitnutém výchozím stavu, jinak ji nové worktrees nezdědí. V každé session vyber její skutečnou složku. Každé větvi dej jednoho vlastníka, přesný rozsah a stejný API kontrakt. Nesdílej worklog se stejným ID. Po dokončení zkontroluj diff, proveď lokální commity a integruj větve do integrační větve pomocí Git merge nebo cherry-pick; konflikty řeš před další prací. Po spojení spusť integrační kontroly. Ani různé větve v jednom adresáři neposkytují izolaci.
+
+## 7. Řešení problémů
+| Problém | Postup |
+|---|---|
+| Agenti se nezobrazují | Ověř kořen workspace, `.github/agents/*.agent.md`, vybraný harness, YAML a reload. |
+| LEAD nedeleguje | V Local ověř Run Subagent a požádej o konkrétního specialistu. Zkontroluj přesná velká jména v `agents`. V Copilot ověř SDK delegování smoke testem. |
+| Nástroj nefunguje | Dostupné názvy zjisti v Configure Tools/Customizations dané session. Nedostupný nástroj je ignorován. |
+| Model odmítá běh | Použij nabídnutý model nebo odstraň pevný `model`; ověř účet a limity. |
+| Agent přepisuje cizí soubory | Zastav zápis, prohlédni diff a vrať jen jeho změny. Přiděl jeden zapisující proces nebo samostatný worktree. |
+| QUALITY hlásí úspěch bez příkazu | Vyžádej skutečný výstup ověření; neprovedené kontroly označ jako neověřené. |
+| Chat ztratil kontext | Dej LEAD přečíst PROJECT.md a worklog; při novém delegování předávej kompletní stručný kontrakt. |
+
+## 8. Zdroje a omezení ověření
+Konfigurace vychází z aktuální oficiální dokumentace. Balíček byl strukturálně ověřen; nemohl být spuštěn ve tvé instalaci VS Code ani na tvém projektu. Bootstrap ověřuje skutečnou kompatibilitu.
+- https://code.visualstudio.com/docs/agent-customization/custom-agents
+- https://code.visualstudio.com/docs/agents/run/subagents
+- https://code.visualstudio.com/docs/agents/run/agents-window
+
+## Přechod z předchozího setupu se sedmi agenty
+Nahraď starý `lead.agent.md` novým. Odstraň staré definice `architect.agent.md`, `frontend.agent.md`, `backend.agent.md`, `qa.agent.md` a `reviewer.agent.md` z `.github/agents`; pokud je chceš archivovat, přesuň je mimo tuto složku. Přidej `developer.agent.md` a `quality.agent.md`. DEVOPS můžeš nahradit přiloženou verzí. Zachovej vyplněný PROJECT.md a existující worklog; šablony nesmějí přepsat tvoje data. Společná pravidla sluč. Potom reloadni okno a vytvoř novou session LEAD. Jinak by VS Code dál nabízel staré agenty.
+
+## Rozdělení odpovědností
+| Agent | Co vlastní |
+|---|---|
+| LEAD | Zadání, architekturu, delegování a integraci |
+| DEVELOPER | Frontend, backend, databázi a opravy |
+| QUALITY | Nezávislé akceptační testy, review a bezpečnost |
+| DEVOPS | Prostředí, CI a přípravu vydání podle potřeby |
