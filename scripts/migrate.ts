@@ -4,7 +4,11 @@ import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import type { Database } from "@/lib/db-types";
 
-const migrationNames = ["001_stage1.sql", "002_store_reference_data.sql"];
+const migrationNames = [
+  "001_stage1.sql",
+  "002_store_reference_data.sql",
+  "003_store_panels.sql",
+];
 
 export async function applyMigrations(
   database: Database,

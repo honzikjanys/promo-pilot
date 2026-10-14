@@ -20,7 +20,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 | AC14 | Oprava stejného externího ID zachová audit; konfliktní čas nemá náhodného vítěze. | Correction lineage and conflict tests. | Plánováno |
 | AC15 | Neznámá prodejna/status a cizí klient jsou viditelné chyby před commitem. | Import preview validation tests. | Plánováno |
 | AC16 | Absence/nula/UNKNOWN vedou k N/A či neověřeno, nikoli OK. | Metrics boundary tests. | Plánováno |
-| AC17 | Změna panelu neovlivní snapshot přijaté akce. | Panel revision and promotion snapshot test. | Plánováno |
+| AC17 | Změna panelu neovlivní snapshot přijaté akce. | Částečně: panel má immutable append-only revize s frozen store identity; `tests/store-panels.test.ts` ověřuje, že nová revize nezmění historický snapshot. Promotion revision zatím panel revision nereferencuje, proto přijatá akce ještě nemá tento snapshot. | Částečně ověřeno |
 | AC18 | Interní komentář není dostupný klientovi přes API, export, notifikaci ani vyhledávání. | Visibility authorization tests. | Plánováno |
 | AC19 | Vypnutí integrace neblokuje plánování, schvalování, export ani import. | Integration-disabled end-to-end test. | Plánováno |
 | AC20 | Mock integrace se nezobrazuje jako produkčně připojený SalesApp. | UI/configuration test and copy review. | Plánováno |
@@ -28,7 +28,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 | AC22 | Frekvence při návštěvě bez dat návštěv nevytváří domyšlené porušení. | Frequency evaluation boundary test. | Plánováno |
 | AC23 | Soubor je privátní; formule a malicious upload jsou bezpečně odmítnuty/ošetřeny. | Authorization, content validation, export injection tests. | Plánováno |
 | AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Částečně: izolovaný syntetický smoke ověřil first setup/repair skript, migraci, seed, custom-format zálohu a restore do nové DB (7 tabulek), Next.js login/session, scoped workspace, promotion render a anonymní API 401. Čistý `npm install` a celý README onboarding na novém stroji nebyly ověřeny. | Částečně ověřeno |
-| AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Částečně: promotion revision chrání DB trigger proti UPDATE/DELETE a test ověřuje neměnnost. Panely a verzované číselníky zatím nejsou implementované. | Částečně ověřeno |
+| AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Částečně: promotion revision a store panel revision chrání DB trigery proti UPDATE/DELETE; `tests/tenant-promotions.test.ts` a `tests/store-panels.test.ts` ověřují historii. Další číselníkové klasifikace a vazby do promotion snapshots zatím chybí. | Částečně ověřeno |
 | AI-D02 | Více důvodů a původní text se uchovají bez duplicitního počítání kontroly. | Observation/reason persistence test. | Plánováno |
 | AI-D03 | observed_at a received_at jsou oddělené; oprava zachová původní záznam i pořadí dostupnosti. | Provenance/correction test. | Plánováno |
 | AI-D04 | Absence, UNKNOWN, nula a NOT_APPLICABLE se liší; minimální import funguje. | Nullable/status/import compatibility tests. | Plánováno |

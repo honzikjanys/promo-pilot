@@ -87,7 +87,7 @@ afterEach(async () => {
 });
 
 describe("tenant-scoped reference data", () => {
-  it("runs migrations 001 and 002 once and records both without changing their history", async () => {
+  it("runs migrations 001, 002, and 003 once without changing earlier migration history", async () => {
     const stageOne = await readFile(new URL("../migrations/001_stage1.sql", import.meta.url), "utf8");
     await applyMigrations(db, migrationDirectory);
     const records = await engine.query<{ name: string }>(
@@ -96,9 +96,11 @@ describe("tenant-scoped reference data", () => {
     expect(records.rows.map((record) => record.name)).toEqual([
       "001_stage1.sql",
       "002_store_reference_data.sql",
+      "003_store_panels.sql",
     ]);
     expect(await readFile(new URL("../migrations/001_stage1.sql", import.meta.url), "utf8")).toBe(stageOne);
     await expect(engine.query("SELECT id, workspace_id FROM stores")).resolves.toBeDefined();
+    await expect(engine.query("SELECT id, workspace_id FROM store_panels")).resolves.toBeDefined();
   });
 
   it("round-trips store codes as text including leading zeroes", async () => {

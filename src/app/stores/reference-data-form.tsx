@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import { StorePanelManager } from "@/app/stores/store-panel-manager";
 import { requestJson } from "@/lib/reference-data-response";
 
 interface WorkspaceOption {
@@ -282,6 +283,15 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
             )}
           </section>
         </>
+      )}
+      {!loading && !loadError && (
+        <StorePanelManager
+          key={workspaceId}
+          workspaceId={workspaceId}
+          readOnly={readOnly}
+          chains={chains}
+          stores={stores}
+        />
       )}
     </>
   );
