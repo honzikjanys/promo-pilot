@@ -1,13 +1,12 @@
 # PromoPilot — worklog
 
 ## Aktuální checkpoint — 2026-10-14
-- Questionnaire backend je v commitu `cd29e83`: migrace 006, scoped workspace/global template API, draft/publish versioning, immutable published versions, mapping precedence, explicit `NONE`, safe condition validation a idempotentní default seed. Tichá promoce zůstává bez předpokládaného mappingu. QUALITY review: bez nálezů.
-- Demo login byl opraven commitem `926162a`; po QUALITY review jsem spustil `npm run db:reset-demo-passwords` pouze proti potvrzené lokální loopback PromoPilot DB. Hashy obou rezervovaných demo účtů odpovídají lokálně nakonfigurovanému heslu; HTTP credentials callback vrátil 200, session vznikla, dashboard vrátil 200 a scoped API ukázalo dvě promo akce. Žádné heslo/hash/URL se nevypisovalo.
-- Běžný `db:seed` nadále nepřepisuje existující hesla. `db:reset-demo-passwords` je explicitní local-only operace; `.env` nebyl přidán do Git ani jeho obsah zveřejněn. Existující uživatelská změna `.env.example` je cizí/unrelated a zůstala mimo naše commity.
-- Izolovaný questionnaire PG17 smoke aplikoval migrace 001–006 a provedl seed dvakrát: 4 templates, 4 versions, 2 global mappings (CDU TEMPLATE, Info o letáku NONE), Tichá promo bez mappingu. Testovací volume bylo odstraněno.
-- `npm test`: 70/70; focused questionnaire 15/15 a reset 4/4. Typecheck/lint a izolovaný production webpack build prošly po questionnaire backendu.
-- Lokální uživatelská DB měla při diagnostice loginu jen migration record 001; byla změněna pouze hesla rezervovaných demo účtů. Migrace 002–006 ani questionnaire seed nebyly v uživatelské DB spuštěny.
-- AC02 a AC04 jsou částečné; promotion questionnaire snapshot, questionnaire UI/editor/preview a submit integration jsou další slice. AC17 zůstává částečné do approval/acceptance/material-change workflow. Bez push, produkčního nasazení nebo veřejné integrace.
+- Questionnaire backend je v `cd29e83`, promotion draft binding a frozen questionnaire version/definition snapshot v `877d87b`, legacy migration-007 backfill regression v `d6be17e` (QUALITY uzavřel P3 bez nálezů) a demo login sync v `926162a`. Published versions jsou immutable; AUTO řeší workspace-over-global mapping, explicit NONE a Tichá zůstává UNCONFIGURED.
+- AC02/AC04 jsou částečně ověřené: published shared/workspace versiony, mapping precedence, promotion questionnaire snapshot a safe condition graph validation fungují; editor, interactive conditional preview/evaluation zatím chybí. AC17 je částečné, protože promotion draft zmrazuje panel/store scope, ale schválení/přijetí a návrh material change ještě nejsou implementované.
+- `npm test`: 78/78 v 11 souborech; questionnaire focused 15/15 a promotion snapshot focused 8/8; typecheck, lint a izolovaný Next 16 webpack build prošly. Disposable PostgreSQL 17/HTTP smoke aplikoval migrace 001–007 a ověřil default CDU snapshot, workspace override snapshot, explicit NONE, Tichá UNCONFIGURED a zobrazení možností ve formu; testovací volume/server/copy byly odstraněny.
+- Demo login: po QUALITY review commitu `926162a` byl `npm run db:reset-demo-passwords` spuštěn pouze na ověřené lokální loopback PromoPilot DB. Oba reserved demo bcrypt hashe odpovídají lokálnímu `DEMO_SEED_PASSWORD`; live callback/session/dashboard prošly. Scoped API uvádělo 2 promoce. Žádná secret hodnota nebyla vypsána.
+- Uživatelská DB měla před testy migration record 001; testovací questionnaire migration/seed běžely pouze v disposable DB. Po lokálním password resetu zůstala lokální DB migration count 1. Změny `.env.example`, `tsconfig.json` a generated `next-env.d.ts` nejsou naše a zůstávají unstaged/nedotčené.
+- Bez push nebo deploy. Další: questionnaire editor s preview/bezpečným condition evaluatorem; potom client approval/agency acceptance/material-change flow. Bulk result import, export profiles, attachments, issues/realization a dalších AC zůstávají otevřené.
 
 ## Zadání a akceptační kritéria
 - Autoritativní produktové zadání: `docs/ai/PROJECT.md`, verze 1.2, kapitoly 1–21. Samostatný `PromoPilot-Zadani-pro-AI-agenty.md` není v dostupném workspace.
@@ -15,7 +14,7 @@
 - SalesApp API ani cílový produkční XLSX kontrakt nejsou dodány. Produkční kompatibilita zůstává neověřená; pracovní profil se nesmí vydávat za potvrzený.
 - Bez veřejného/produkčního nasazení. Nejsou dostupná referenční klientská XLSX data; testy používají syntetické hodnoty.
 
-## Ověřený kontext
+## Ověřený kontext při bootstrapu
 - Stack: Next.js 16.4.0, React 19.3.0, TypeScript 5.9.3, NextAuth 4.24.15, PostgreSQL 17 Alpine, Docker Compose; npm skripty jsou v `package.json`.
 - Aplikace obsahuje přihlášení, workspace membership, konceptové promo akce s immutable panel/store snapshoty, řetězce/prodejny a append-only store panel revisions, scoped workspace/promotion/reference/panel endpointy, panel code paste preview a migrace 001–005. Promotion create může navázat sealed panel revision; workflow schválení/přijetí, dotazníky, XLSX/CSV status import, soubory, exporty, výsledky a issues ještě implementované nejsou.
 - Původní Docker Compose PostgreSQL byl ověřen jako `healthy`; na jeho volume se migrace ani seed v této práci nespouštěly. Oddělený syntetický Compose projekt úspěšně provedl migraci, demo seed, dump a restore-check do nové DB.
