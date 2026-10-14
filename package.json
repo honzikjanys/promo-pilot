@@ -13,7 +13,8 @@
     "local:setup": "tsx scripts/local-setup.ts",
     "db:up": "docker compose up -d --wait postgres",
     "db:migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
-    "db:seed": "node --env-file-if-exists=.env --import tsx scripts/seed.ts"
+    "db:seed": "node --env-file-if-exists=.env --import tsx scripts/seed.ts",
+    "db:seed-questionnaires": "node --env-file-if-exists=.env --import tsx scripts/seed-questionnaires.ts"
   },
   "dependencies": {
     "bcryptjs": "3.0.3",
