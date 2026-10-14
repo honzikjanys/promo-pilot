@@ -18,7 +18,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 | AC12 | Nepodporovaná aktualizace/zrušení blokuje automatický export s vysvětlením. | Profile capability validation; tests. | Plánováno |
 | AC13 | Identický import neduplikuje observations; starší kontrola nepřepíše novější. | Idempotency/current-state resolution tests. | Plánováno |
 | AC14 | Oprava stejného externího ID zachová audit; konfliktní čas nemá náhodného vítěze. | Correction lineage and conflict tests. | Plánováno |
-| AC15 | Neznámá prodejna/status a cizí klient jsou viditelné chyby před commitem. | Import preview validation tests. | Plánováno |
+| AC15 | Neznámá prodejna/status a cizí klient jsou viditelné chyby před commitem. | Částečně: panel code paste preview chain-scopes kódy, zobrazuje duplicity/neznámé/neservisovatelné stores a blokuje save při duplicitě nebo neznámém kódu; `tests/store-code-preview.test.ts` 2/2. Výsledný XLSX/CSV status import a unknown-status validace ještě nejsou implementované. | Částečně ověřeno |
 | AC16 | Absence/nula/UNKNOWN vedou k N/A či neověřeno, nikoli OK. | Metrics boundary tests. | Plánováno |
 | AC17 | Změna panelu neovlivní snapshot přijaté akce. | Částečně: promo draft ukládá přesnou sealed panel revision a frozen `promotion_revision_stores`; PGlite regresní test i PostgreSQL 17 HTTP smoke ověřily, že pozdější panel revize nemění akční snapshot. Schvalování/přijetí zatím není implementované, takže accepted-action flow zůstává otevřený. | Částečně ověřeno |
 | AC18 | Interní komentář není dostupný klientovi přes API, export, notifikaci ani vyhledávání. | Visibility authorization tests. | Plánováno |
