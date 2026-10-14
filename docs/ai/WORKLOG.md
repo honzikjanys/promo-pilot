@@ -8,7 +8,7 @@
 
 ## Ověřený kontext
 - Stack: Next.js 16.4.0, React 19.3.0, TypeScript 5.9.3, NextAuth 4.24.15, PostgreSQL 17 Alpine, Docker Compose; npm skripty jsou v `package.json`.
-- Aplikace obsahuje přihlášení, workspace membership, konceptovou promo akci, scoped workspace/promotion endpointy, migraci 001 a dvě oddělená demo klientská data. Workflow, dotazníky, prodejny/panely, soubory, export/import, výsledky a issues ještě implementované nejsou.
+- Aplikace obsahuje přihlášení, workspace membership, konceptovou promo akci, řetězce/prodejny, scoped workspace/promotion/reference-data endpointy, migrace 001/002 a dvě oddělená demo klientská data. Workflow, dotazníky, panely/store snapshots, bulk store-code import, soubory, export/import, výsledky a issues ještě implementované nejsou.
 - Původní Docker Compose PostgreSQL byl ověřen jako `healthy`; na jeho volume se migrace ani seed v této práci nespouštěly. Oddělený syntetický Compose projekt úspěšně provedl migraci, demo seed, dump a restore-check do nové DB.
 - `.env` je ignorovaný a nebyl ručně prohlížen, vypsán, změněn ani přidán do Git. Next build a běžné npm DB skripty jej mohou načítat do procesu přes vestavěné env-file volby; hodnoty se v této práci nezobrazily. Izolovaný DB smoke výslovně vypnul Compose env-file a použil pouze náhodné proměnné procesu. V repozitáři nejsou potvrzené referenční klientské soubory.
 - Git: `main`; první commit vznikl z prověřeného počátečního projektového obsahu. `origin/main` není dostupný (`[gone]`); push nebyl proveden.
@@ -33,7 +33,7 @@
 - `e16606e` — `fix: show reference data on initial render`; server-provided data se vykreslí ihned, network vs unreadable response jsou rozlišené a diacritika/leading zero round-trip testované. QUALITY: bez nálezů v kontrolovaném rozsahu.
 
 ## Akceptační stav
-- AC01 částečně ověřeno pro workspace/promotion a chain/store membership-scoped access, composite FK a reader permissions. `tests/tenant-promotions.test.ts` (5), `tests/reference-data.test.ts` (7) a izolovaný HTTP smoke (403 reader, 404 cross-tenant, 401 anonymous). Soubory/export/import/comments zatím nejsou.
+- AC01 částečně ověřeno pro workspace/promotion a chain/store membership-scoped access, composite FK a reader permissions. `tests/tenant-promotions.test.ts` (5), `tests/reference-data.test.ts` (7) a izolovaný HTTP smoke (requester create 201/201, leading-zero preservation, duplicate 409, cross-tenant 404, reader 403, anonymous 401). Soubory/export/import/comments zatím nejsou.
 - AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
 - AC24 částečně ověřeno izolovaným syntetickým smoke: first setup/repair skriptu v dočasných `.env`, migrace 001, dvou-tenant seed, custom-format backup a restore do nové DB se 7 tabulkami; samostatný Next.js server ověřil login stránku, credentials provider, CSRF callback (200), session, jeden membership-scoped workspace, promo akci a anonymní API 401. První HTTP harness neměl předaný `NEXTAUTH_SECRET`, vrátil 401 a byl uklizen; opravený harness nastavil secrets v témže procesu a prošel. Testovací projekty/volume/dumpy i kopie aplikace odstraněny; původní PostgreSQL zůstal healthy a nezměněn. Čistý `npm install` ani kompletní onboarding na novém stroji ověřeny nebyly.
 - Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.

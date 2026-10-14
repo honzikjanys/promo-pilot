@@ -4,7 +4,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 
 | ID | Očekávaný výsledek | Implementace / test | Stav |
 |---|---|---|---|
-| AC01 | Klient A nemůže načíst detail, soubor, export, import ani komentář klienta B změnou ID. | Částečně: workspace/promotion i chain/store endpointy kontrolují membership; DB FK brání cross-workspace revision/chain vazbě. `tests/tenant-promotions.test.ts` (5) a `tests/reference-data.test.ts` (7); HTTP smoke ověřil stores 404/403, reader 403 a anonymní API 401. Soubory, exporty, importy a komentáře zatím neexistují. | Částečně ověřeno |
+| AC01 | Klient A nemůže načíst detail, soubor, export, import ani komentář klienta B změnou ID. | Částečně: workspace/promotion i chain/store endpointy kontrolují membership; DB FK brání cross-workspace revision/chain vazbě. `tests/tenant-promotions.test.ts` (5) a `tests/reference-data.test.ts` (7); HTTP smoke ověřil requester chain/store 201/201, `00017` round-trip, duplicate 409, cross-tenant 404, reader 403 a anonymní API 401. Soubory, exporty, importy a komentáře zatím neexistují. | Částečně ověřeno |
 | AC02 | CDU dostane výchozí dotazník; úprava kopie nemění šablonu. | Template version + action snapshot; regression test. | Plánováno |
 | AC03 | Změna typu nepřepíše vlastní otázky bez potvrzení. | Explicitní preview/confirmation; UI test. | Plánováno |
 | AC04 | Podmíněná povinnost funguje v náhledu a cyklus nelze publikovat. | Deklarativní validátor podmínek; unit tests. | Plánováno |
