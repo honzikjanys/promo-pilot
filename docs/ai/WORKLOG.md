@@ -10,7 +10,7 @@
 - Stack: Next.js 16.4.0, React 19.3.0, TypeScript 5.9.3, NextAuth 4.24.15, PostgreSQL 17 Alpine, Docker Compose; npm skripty jsou v `package.json`.
 - Aplikace obsahuje přihlášení, workspace membership, konceptovou promo akci, scoped workspace/promotion endpointy, migraci 001 a dvě oddělená demo klientská data. Workflow, dotazníky, prodejny/panely, soubory, export/import, výsledky a issues ještě implementované nejsou.
 - Původní Docker Compose PostgreSQL byl ověřen jako `healthy`; na jeho volume se migrace ani seed v této práci nespouštěly. Oddělený syntetický Compose projekt úspěšně provedl migraci, demo seed, dump a restore-check do nové DB.
-- `.env` je ignorovaný a nebyl čten, měněn ani přidán do Git. V repozitáři nejsou potvrzené referenční klientské soubory.
+- `.env` je ignorovaný a nebyl ručně prohlížen, vypsán, změněn ani přidán do Git. Next build a běžné npm DB skripty jej mohou načítat do procesu přes vestavěné env-file volby; hodnoty se v této práci nezobrazily. Izolovaný DB smoke výslovně vypnul Compose env-file a použil pouze náhodné proměnné procesu. V repozitáři nejsou potvrzené referenční klientské soubory.
 - Git: `main`; první commit vznikl z prověřeného počátečního projektového obsahu. `origin/main` není dostupný (`[gone]`); push nebyl proveden.
 
 ## Architektura a tým
@@ -24,14 +24,19 @@
 - `d194ee3` — `fix: secure local demo seed credentials`; odstraněno známé demo heslo z kódu a stdout, opakovaný seed nepřepisuje hash hesla, seed je opt-in a lokální only, repair doplňuje pouze chybějící seed config. QUALITY nalezl `pg ?host=` override a únik chybné URL.
 - `e889814` — `fix: validate local seed database targets`; policy používá efektivní host parseru `pg`, chybná URL neuniká z lokální opravy. QUALITY potvrdil P1/P2 uzavřené a našel validní ne-PostgreSQL URL.
 - `b8d9d91` — `fix: reject invalid database repair schemes`; lokální port repair odmítá jiná URL schémata před zápisem. QUALITY: bez nálezů v kontrolovaném rozsahu, P3 uzavřeno.
+- `998cb2f` — `docs: add local operations and restore runbook`; Windows setup a backup/restore helper, AC01/AI-D01/AC24 evidence. QUALITY nalezl vzdálený Docker endpoint, riziko nedůvěryhodného restore archivu a chybějící partial cleanup.
+- `72b362c` — `fix: constrain local database backup targets`; helper povoluje pouze lokální Docker endpointy, ověřuje dump před atomickým zveřejněním a varuje před restore jako superuser. QUALITY nalezl chybějící automatické pokrytí success/restore větví.
+- `bfaf945` — `test: cover database helper success and restore paths`; mock testy pro backup success/failure cleanup a restore target. QUALITY nalezl chybějící assertion přesné cesty `pg_restore --list`.
+- `450799b` — `test: assert backup validation target path`; test nyní porovnává kontrolní copy path s cestou `pg_restore`. QUALITY: bez nálezů v kontrolovaném rozsahu; omezení je mock-only ověření.
 
 ## Akceptační stav
 - AC01 částečně ověřeno jen pro workspace/promotion scoped query a cross-workspace FK. `tests/tenant-promotions.test.ts`: 5/5; souborové/download/export/import/comment cesty zatím nejsou.
 - AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
 - AC24 částečně ověřeno izolovaným Compose projektem: migrace 001 aplikována, syntetický dvou-tenant seed prošel, custom-format backup obnoven do nové databáze se 7 tabulkami. Testovací projekt/volume/dump odstraněny; původní PostgreSQL zůstal healthy. HTTP start aplikace a celý clean-environment workflow ještě nejsou ověřené.
 - Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.
-- Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint` a `git diff --check` prošly po poslední opravě.
-- Počáteční `npm run build` prošel před seed opravami; build po těchto skriptových změnách nebyl znovu spuštěn.
+- Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint`, `npm run build` a `git diff --check` prošly po seed změnách.
+- PowerShell `tests/db-local.test.ps1` prošel: endpoint guard, failed-copy cleanup, validace před atomickým backup rename, cleanup při chybě validace a izolovaný restore target. AST parser, `docker compose config --quiet` a `git check-ignore backups/` také prošly.
+- Izolovaný end-to-end DB smoke na náhodném Compose projektu/portu: migrace 001, syntetický seed, custom dump, restore-check a 7 tabulek ověřeno. Test volume a dump odstraněny; původní Compose DB zůstala healthy. HTTP start UI nebyl zahrnut.
 
 ## Další kroky
 - DEVOPS připravil Windows runbook a backup/restore helper v `README-SETUP.md` a `scripts/db-local.ps1`; syntaxe helperu, Compose config a ignore pravidlo jsou ověřené. Izolovaný smoke test uvedený výše nezasáhl původní volume.
