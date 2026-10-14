@@ -27,7 +27,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 | AC21 | Uzavření problému bez nové kontroly nemění poslední pozorovaný status. | Issue/observation separation test. | Plánováno |
 | AC22 | Frekvence při návštěvě bez dat návštěv nevytváří domyšlené porušení. | Frequency evaluation boundary test. | Plánováno |
 | AC23 | Soubor je privátní; formule a malicious upload jsou bezpečně odmítnuty/ošetřeny. | Authorization, content validation, export injection tests. | Plánováno |
-| AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Částečně: izolovaný PostgreSQL Compose projekt prošel migrací, syntetickým seedem, custom-format zálohou a obnovou do nové DB (7 tabulek). HTTP start aplikace a úplný clean-environment postup ještě ověřeny nebyly. | Částečně ověřeno |
+| AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Izolovaný syntetický smoke: first setup/repair do dočasného `.env`, migrace, seed, custom-format záloha a restore do nové DB (7 tabulek), Next.js login/session, scoped workspace, promotion render a anonymní API 401. Všechny testovací soubory/volume odstraněny; stávající DB nebyla změněna. | Ověřeno |
 | AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Částečně: promotion revision chrání DB trigger proti UPDATE/DELETE a test ověřuje neměnnost. Panely a verzované číselníky zatím nejsou implementované. | Částečně ověřeno |
 | AI-D02 | Více důvodů a původní text se uchovají bez duplicitního počítání kontroly. | Observation/reason persistence test. | Plánováno |
 | AI-D03 | observed_at a received_at jsou oddělené; oprava zachová původní záznam i pořadí dostupnosti. | Provenance/correction test. | Plánováno |

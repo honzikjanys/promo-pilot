@@ -28,17 +28,18 @@
 - `72b362c` — `fix: constrain local database backup targets`; helper povoluje pouze lokální Docker endpointy, ověřuje dump před atomickým zveřejněním a varuje před restore jako superuser. QUALITY nalezl chybějící automatické pokrytí success/restore větví.
 - `bfaf945` — `test: cover database helper success and restore paths`; mock testy pro backup success/failure cleanup a restore target. QUALITY nalezl chybějící assertion přesné cesty `pg_restore --list`.
 - `450799b` — `test: assert backup validation target path`; test nyní porovnává kontrolní copy path s cestou `pg_restore`. QUALITY: bez nálezů v kontrolovaném rozsahu; omezení je mock-only ověření.
+- `6406c59` — `docs: record verified delivery and review status`; opraven historický worklog a doplněny ověřené dílčí stavy. QUALITY: bez faktických nálezů v kontrolovaném rozsahu.
 
 ## Akceptační stav
 - AC01 částečně ověřeno jen pro workspace/promotion scoped query a cross-workspace FK. `tests/tenant-promotions.test.ts`: 5/5; souborové/download/export/import/comment cesty zatím nejsou.
 - AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
-- AC24 částečně ověřeno izolovaným Compose projektem: migrace 001 aplikována, syntetický dvou-tenant seed prošel, custom-format backup obnoven do nové databáze se 7 tabulkami. Testovací projekt/volume/dump odstraněny; původní PostgreSQL zůstal healthy. HTTP start aplikace a celý clean-environment workflow ještě nejsou ověřené.
+- AC24 ověřeno izolovaným syntetickým smoke: first setup a repair v dočasných `.env`, migrace 001, dvou-tenant seed, custom-format backup a restore do nové DB se 7 tabulkami; samostatný Next.js server ověřil credentials login/session, jeden scoped workspace, promo akci a anonymní API 401. Testovací projekty/volume/dumpy i kopie aplikace odstraněny; původní PostgreSQL zůstal healthy a nezměněn. Nejde o produkční data ani čistou instalaci na zařízení uživatele.
 - Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.
 - Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint`, `npm run build` a `git diff --check` prošly po seed změnách.
 - PowerShell `tests/db-local.test.ps1` prošel: endpoint guard, failed-copy cleanup, validace před atomickým backup rename, cleanup při chybě validace a izolovaný restore target. AST parser, `docker compose config --quiet` a `git check-ignore backups/` také prošly.
-- Izolovaný end-to-end DB smoke na náhodném Compose projektu/portu: migrace 001, syntetický seed, custom dump, restore-check a 7 tabulek ověřeno. Test volume a dump odstraněny; původní Compose DB zůstala healthy. HTTP start UI nebyl zahrnut.
+- Izolovaný end-to-end DB + HTTP smoke a dočasný first-setup/repair smoke prošly na syntetických datech; pouze produkční/cílové prostředí kompatibilita zůstává mimo tento důkaz.
 
 ## Další kroky
 - DEVOPS připravil Windows runbook a backup/restore helper v `README-SETUP.md` a `scripts/db-local.ps1`; syntaxe helperu, Compose config a ignore pravidlo jsou ověřené. Izolovaný smoke test uvedený výše nezasáhl původní volume.
-- Další: spustit aplikaci proti izolovaným syntetickým datům a ověřit HTTP/login/workspace/promotion flow; potom pokračovat plánováním, dotazníky/snapshoty, schvalováním agenturou, export/import a realizací.
+- Další: pokračovat plánováním, dotazníky/snapshoty, schvalováním agenturou, export/import a realizací.
 - Produkční Excel import, UPDATE/CANCEL kompatibilita, SalesApp, hosting, SSO, retence a obnova ze záloh zůstávají neověřené.
