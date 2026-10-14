@@ -52,10 +52,34 @@ describe("questionnaire preview conditions", () => {
     expect(getQuestionnairePreviewState(definition, { [questionId]: true })).toEqual({
       visibleQuestionIds: [questionId],
       unansweredRequiredQuestionIds: [],
+      invalidAnswerQuestionIds: [],
     });
     expect(getQuestionnairePreviewState(definition, { [questionId]: false })).toEqual({
       visibleQuestionIds: [questionId, questionIdB],
       unansweredRequiredQuestionIds: [questionIdB],
+      invalidAnswerQuestionIds: [],
+    });
+  });
+
+  it("does not use stale answers from questions hidden by an earlier answer", () => {
+    const definition = questionnaireDefinitionSchema.parse({
+      title: "Skryté odpovědi",
+      questions: [
+        { id: questionId, type: "yesNo", label: "Zobrazit důvod?", required: false },
+        { id: questionIdB, type: "yesNo", label: "Důvod uveden?", required: true,
+          condition: { op: "equals", questionId, value: true } },
+        { id: questionIdC, type: "text", label: "Detail", required: false,
+          condition: { op: "equals", questionId: questionIdB, value: true } },
+      ],
+    });
+    expect(getQuestionnairePreviewState(definition, {
+      [questionId]: false,
+      [questionIdB]: true,
+      [questionIdC]: "starší odpověď",
+    })).toEqual({
+      visibleQuestionIds: [questionId],
+      unansweredRequiredQuestionIds: [],
+      invalidAnswerQuestionIds: [],
     });
   });
 
@@ -183,5 +207,25 @@ describe("questionnaire preview conditions", () => {
     expect(isPreviewAnswerOutOfBounds(question, 2)).toBe(false);
     expect(isPreviewAnswerOutOfBounds(question, 8)).toBe(false);
     expect(isPreviewAnswerOutOfBounds(question, undefined)).toBe(false);
+    expect(isPreviewAnswerOutOfBounds(question, 1.5)).toBe(true);
+    expect(isPreviewAnswerOutOfBounds(question, 8.5)).toBe(true);
+    expect(isPreviewAnswerOutOfBounds(question, Number.POSITIVE_INFINITY)).toBe(true);
+    const decimalQuestion = questionnaireDefinitionSchema.parse({
+      title: "Desetinné meze", questions: [{ id: questionId, type: "decimal", label: "Váha", min: 1, max: 8 }],
+    }).questions[0];
+    expect(isPreviewAnswerOutOfBounds(decimalQuestion, 1.5)).toBe(false);
+    expect(isPreviewAnswerOutOfBounds(decimalQuestion, 8.5)).toBe(true);
+    expect(isPreviewAnswerOutOfBounds({ ...decimalQuestion, min: undefined, max: undefined }, Number.POSITIVE_INFINITY)).toBe(true);
+  });
+
+  it("reports invalid numeric answers separately from unanswered required questions", () => {
+    const definition = questionnaireDefinitionSchema.parse({
+      title: "Neplatná odpověď", questions: [{ id: questionId, type: "number", label: "Počet", required: true }],
+    });
+    expect(getQuestionnairePreviewState(definition, { [questionId]: 1.5 })).toEqual({
+      visibleQuestionIds: [questionId],
+      unansweredRequiredQuestionIds: [],
+      invalidAnswerQuestionIds: [questionId],
+    });
   });
 });

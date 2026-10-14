@@ -458,11 +458,10 @@ function QuestionnaireEditor({
   const [error, setError] = useState("");
   const parsed = questionnaireDefinitionSchema.safeParse(definition);
   const isDirty = JSON.stringify(definition) !== JSON.stringify(savedDefinition);
-  const orderErrors = getQuestionOrderErrors(definition);
   const validationMessages = parsed.success
-    ? orderErrors
-    : [...parsed.error.issues.map((issue) => formatSchemaIssue(issue.path, issue.message)), ...orderErrors];
-  const isValid = parsed.success && orderErrors.length === 0;
+    ? []
+    : parsed.error.issues.map((issue) => formatSchemaIssue(issue.path, issue.message));
+  const isValid = parsed.success;
   const isDraft = version.status === "DRAFT" && !published;
 
   function updateQuestion(index: number, update: (question: Question) => Question) {
@@ -499,7 +498,7 @@ function QuestionnaireEditor({
     const questions = [...definition.questions];
     [questions[index], questions[target]] = [questions[target], questions[index]];
     const reorderedDefinition = { ...definition, questions };
-    if (getQuestionOrderErrors(reorderedDefinition).length > 0) {
+    if (!questionnaireDefinitionSchema.safeParse(reorderedDefinition).success) {
       setError("Pořadí nelze změnit, protože by podmínka odkazovala na následující otázku.");
       return;
     }
@@ -814,6 +813,7 @@ function QuestionnairePreview({ definition, answers, onAnswer }: {
 }) {
   const state = getQuestionnairePreviewState(definition, answers);
   const missing = new Set(state.unansweredRequiredQuestionIds);
+  const invalid = new Set(state.invalidAnswerQuestionIds);
   return (
     <aside className="questionnaire-preview" aria-label="Interaktivní náhled dotazníku">
       <div className="questionnaire-preview-heading"><div><p className="eyebrow">LOKÁLNÍ NÁHLED</p><h3>{definition.title || "Nový dotazník"}</h3></div><span>{state.visibleQuestionIds.length} viditelných</span></div>
@@ -833,7 +833,9 @@ function QuestionnairePreview({ definition, answers, onAnswer }: {
         </div>
       )}
       <div className={`questionnaire-preview-required${missing.size ? " has-missing" : ""}`} role="status" aria-live="polite">
-        {missing.size === 0 ? "Všechny viditelné povinné otázky jsou zodpovězené." : `Nezodpovězené povinné otázky: ${missing.size}`}
+        {missing.size === 0 && invalid.size === 0
+          ? "Všechny viditelné povinné otázky jsou zodpovězené."
+          : <>{missing.size > 0 && `Nezodpovězené povinné otázky: ${missing.size}. `}{invalid.size > 0 && `Odpovědi mimo povolené hodnoty: ${invalid.size}.`}</>}
       </div>
     </aside>
   );
@@ -917,7 +919,11 @@ function PreviewQuestion({ question, answer, missing, onAnswer }: {
       {question.helpText && <p className="questionnaire-preview-help">{question.helpText}</p>}
       {control}
       {outOfBounds && <span id={`${inputId}-bounds-error`} className="questionnaire-number-bound-error" role="alert">
-        Povolená hodnota{question.min !== undefined ? `: nejméně ${question.min}` : ""}{question.min !== undefined && question.max !== undefined ? " a" : ""}{question.max !== undefined ? ` nejvýše ${question.max}` : ""}{question.unit ? ` ${question.unit}` : ""}.
+        {typeof answer === "number" && !Number.isFinite(answer)
+          ? "Zadejte konečné číslo. "
+          : question.type === "number" && typeof answer === "number" && !Number.isInteger(answer)
+            ? "Hodnota musí být celé číslo. "
+            : ""}{question.min !== undefined || question.max !== undefined ? `Povolená hodnota${question.min !== undefined ? `: nejméně ${question.min}` : ""}${question.min !== undefined && question.max !== undefined ? " a" : ""}${question.max !== undefined ? ` nejvýše ${question.max}` : ""}${question.unit ? ` ${question.unit}` : ""}.` : ""}
       </span>}
       {answer !== undefined && <button className="text-button questionnaire-clear-answer" type="button" onClick={() => onAnswer(undefined)}>Odebrat odpověď</button>}
       {missing && <span className="questionnaire-required-error">Vyžadována odpověď</span>}
@@ -936,26 +942,6 @@ function isNumericQuestion(question: Question): question is Question & { type: "
 function conditionReferences(condition: QuestionnaireCondition, questionId: string): boolean {
   if ("conditions" in condition) return condition.conditions.some((child) => conditionReferences(child, questionId));
   return condition.questionId === questionId;
-}
-
-function getQuestionOrderErrors(definition: QuestionnaireDefinition): string[] {
-  const positions = new Map(definition.questions.map((question, index) => [question.id, index]));
-  return definition.questions.flatMap((question, index) => question.condition
-    && !conditionReferencesOnlyEarlier(question.condition, index, positions)
-    ? [`Otázka ${index + 1}: podmínka musí odkazovat pouze na předchozí otázky.`]
-    : []);
-}
-
-function conditionReferencesOnlyEarlier(
-  condition: QuestionnaireCondition,
-  questionIndex: number,
-  positions: Map<string, number>,
-): boolean {
-  if ("conditions" in condition) {
-    return condition.conditions.every((child) => conditionReferencesOnlyEarlier(child, questionIndex, positions));
-  }
-  const referencedIndex = positions.get(condition.questionId);
-  return referencedIndex !== undefined && referencedIndex < questionIndex;
 }
 
 function formatSchemaIssue(path: PropertyKey[], message: string): string {

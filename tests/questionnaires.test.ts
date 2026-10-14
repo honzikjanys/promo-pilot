@@ -317,6 +317,23 @@ describe("questionnaire contracts", () => {
       op: "equals", questionId: "40000000-0000-4000-8000-000000000099", value: true,
     })).success).toBe(false);
     expect(questionnaireDefinitionSchema.safeParse(withConditions(
+      { op: "isEmpty", questionId: questionB }, undefined,
+    )).success).toBe(false);
+    expect(questionnaireDefinitionSchema.safeParse({
+      title: "Vnořená dopředná reference",
+      questions: [
+        { id: questionA, type: "yesNo", label: "A", required: false,
+          condition: { op: "and", conditions: [
+            { op: "equals", questionId: questionB, value: true },
+            { op: "or", conditions: [
+              { op: "isEmpty", questionId: questionB },
+              { op: "equals", questionId: questionB, value: false },
+            ] },
+          ] } },
+        { id: questionB, type: "yesNo", label: "B", required: false },
+      ],
+    }).success).toBe(false);
+    expect(questionnaireDefinitionSchema.safeParse(withConditions(
       { op: "isEmpty", questionId: questionB },
       { op: "isEmpty", questionId: questionA },
     )).success).toBe(false);

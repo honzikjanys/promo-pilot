@@ -7,8 +7,10 @@ export function isPreviewAnswerOutOfBounds(
   answer: PreviewAnswer,
 ): boolean {
   if (question.type !== "number" && question.type !== "decimal") return false;
-  if (typeof answer !== "number" || !Number.isFinite(answer)) return false;
-  return (question.min !== undefined && answer < question.min)
+  if (typeof answer !== "number") return false;
+  return !Number.isFinite(answer)
+    || (question.type === "number" && !Number.isInteger(answer))
+    || (question.min !== undefined && answer < question.min)
     || (question.max !== undefined && answer > question.max);
 }
 
@@ -44,14 +46,27 @@ export function evaluateQuestionnaireCondition(
 export function getQuestionnairePreviewState(
   definition: QuestionnaireDefinition,
   answers: PreviewAnswers,
-): { visibleQuestionIds: string[]; unansweredRequiredQuestionIds: string[] } {
-  const visibleQuestions = definition.questions.filter((question) =>
-    !question.condition || evaluateQuestionnaireCondition(question.condition, answers));
+): { visibleQuestionIds: string[]; unansweredRequiredQuestionIds: string[]; invalidAnswerQuestionIds: string[] } {
+  const visibleQuestionIds: string[] = [];
+  const unansweredRequiredQuestionIds: string[] = [];
+  const invalidAnswerQuestionIds: string[] = [];
+  const visibleAnswers: PreviewAnswers = {};
+
+  for (const question of definition.questions) {
+    if (question.condition && !evaluateQuestionnaireCondition(question.condition, visibleAnswers)) continue;
+    visibleQuestionIds.push(question.id);
+    const answer = answers[question.id];
+    if (answer !== undefined) visibleAnswers[question.id] = answer;
+    if (isPreviewAnswerOutOfBounds(question, answer)) invalidAnswerQuestionIds.push(question.id);
+    if (question.required
+      && (isPreviewAnswerEmpty(answer) || (question.type === "checkbox" && answer !== true))) {
+      unansweredRequiredQuestionIds.push(question.id);
+    }
+  }
+
   return {
-    visibleQuestionIds: visibleQuestions.map((question) => question.id),
-    unansweredRequiredQuestionIds: visibleQuestions
-      .filter((question) => question.required
-        && (isPreviewAnswerEmpty(answers[question.id]) || (question.type === "checkbox" && answers[question.id] !== true)))
-      .map((question) => question.id),
+    visibleQuestionIds,
+    unansweredRequiredQuestionIds,
+    invalidAnswerQuestionIds,
   };
 }

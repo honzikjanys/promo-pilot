@@ -57,12 +57,14 @@ export const questionnaireDefinitionSchema = z.object({
   questions: z.array(questionSchema).max(200),
 }).strict().superRefine((definition, context) => {
   const questions = new Map<string, (typeof definition.questions)[number]>();
+  const questionIndexes = new Map<string, number>();
   const optionIds = new Set<string>();
   for (const [index, question] of definition.questions.entries()) {
     if (questions.has(question.id)) {
       context.addIssue({ code: "custom", path: ["questions", index, "id"], message: "ID otázky není jedinečné." });
     }
     questions.set(question.id, question);
+    questionIndexes.set(question.id, index);
     if (["singleChoice", "multiChoice"].includes(question.type) && !question.options?.length) {
       context.addIssue({ code: "custom", path: ["questions", index, "options"], message: "Výběrová otázka musí mít alespoň jednu možnost." });
     }
@@ -75,6 +77,14 @@ export const questionnaireDefinitionSchema = z.object({
     }
     if (question.min !== undefined && question.max !== undefined && question.min > question.max) {
       context.addIssue({ code: "custom", path: ["questions", index, "max"], message: "Maximum musí být větší nebo rovno minimu." });
+    }
+    if (question.type === "number") {
+      if (question.min !== undefined && !Number.isInteger(question.min)) {
+        context.addIssue({ code: "custom", path: ["questions", index, "min"], message: "Minimum musí být celé číslo." });
+      }
+      if (question.max !== undefined && !Number.isInteger(question.max)) {
+        context.addIssue({ code: "custom", path: ["questions", index, "max"], message: "Maximum musí být celé číslo." });
+      }
     }
     for (const option of question.options ?? []) {
       if (optionIds.has(option.id)) {
@@ -98,6 +108,10 @@ export const questionnaireDefinitionSchema = z.object({
     if (condition.questionId === dependentId) {
       context.addIssue({ code: "custom", path, message: "Otázka nemůže záviset sama na sobě." });
     }
+    if ((questionIndexes.get(condition.questionId) ?? Number.MAX_SAFE_INTEGER)
+      >= (questionIndexes.get(dependentId) ?? Number.MIN_SAFE_INTEGER)) {
+      context.addIssue({ code: "custom", path, message: "Podmínka musí odkazovat pouze na předchozí otázky." });
+    }
     const dependencies = edges.get(dependentId) ?? new Set<string>();
     dependencies.add(condition.questionId);
     edges.set(dependentId, dependencies);
@@ -116,6 +130,8 @@ export const questionnaireDefinitionSchema = z.object({
         || (referenced.type === "text" && typeof condition.value !== "string")
         || referenced.type === "photo") {
         context.addIssue({ code: "custom", path, message: "Hodnota podmínky neodpovídá typu odkazované otázky." });
+      } else if (referenced.type === "number" && typeof condition.value === "number" && !Number.isInteger(condition.value)) {
+        context.addIssue({ code: "custom", path, message: "Hodnota podmínky musí být celé číslo." });
       }
     }
   };
