@@ -1,3 +1,53 @@
+# Lokální provoz PromoPilot (Windows)
+
+## Předpoklady
+
+- Windows 10/11, Node.js 24 a npm (ověřeno s Node.js 24.13.0 a npm 11.6.2; projekt verzi runtime v `package.json` nevynucuje).
+- Docker Desktop se spuštěným Docker Compose pluginem; lokální databáze je PostgreSQL 17 v Compose službě `postgres`.
+- PowerShell 7 (`pwsh`), pokud použiješ `scripts/db-local.ps1`.
+
+V kořeni repozitáře spusť `npm install`. Příkaz respektuje existující `package-lock.json`.
+
+## První lokální spuštění
+
+1. Bez existujícího `.env` spusť `npm run local:setup`. Vytvoří lokální konfiguraci s náhodnými tajnými hodnotami a nic z nich nevypíše. Jestli `.env` existuje, příkaz skončí bez jeho změny.
+2. Pro opravu již existující konfigurace spusť `npm run local:setup -- --repair-database-port`. Ověří `DATABASE_URL`, nastaví lokální port PostgreSQL na `55432` a doplní jen chybějící `DEMO_SEED_ENABLED`/`DEMO_SEED_PASSWORD`; existující hodnoty hesel zachová. Pokud `DATABASE_URL` chybí nebo není platná PostgreSQL URL, soubor nezmění. Oprava `.env` není potřeba, pokud konfigurace již odpovídá lokální Compose službě.
+3. `npm run db:up` spustí lokální PostgreSQL a počká na healthcheck. Použije existující volume `promopilot-postgres`; před spuštěním ověř, že jde o tvoji lokální databázi.
+4. `npm run db:migrate` aplikuje dosud nepoužité migrace.
+5. `npm run db:seed` vloží syntetická demo data. Je povolen jen mimo `NODE_ENV=production`, s `DEMO_SEED_ENABLED=true` a lokální `DATABASE_URL` (`localhost`, `127.0.0.1` nebo `::1`). Výpis obsahuje demo e-maily, nikdy heslo.
+6. `npm run dev` spustí Next.js; otevři `http://localhost:3000`.
+
+**Pozor:** kroky 3–5 mění lokální databázový volume. Tento runbook je zde nespouští. Nespouštěj migraci ani seed proti databázi, jejíž obsah nebo účel nemáš ověřený; seed není určen pro produkci.
+
+### Demo přihlašovací údaje
+
+Demo e-maily jsou `kam@northstar.local` a `kam@morning.local`; oběma odpovídá `DEMO_SEED_PASSWORD` z lokálního `.env`. Heslo si zobraz pouze lokálně otevřením `.env` v editoru a přečtením příslušné hodnoty při přihlašování. Nevypisuj `.env` příkazem, do terminálu, logu ani screenshotu a nikomu ho neposílej. Seed při opakování existujícím účtům heslo nemění; změna hodnoty v `.env` sama o sobě již vytvořené účty nepřihlásí novým heslem.
+
+## Lokální záloha a obnova pro ověření
+
+Záloha čte pouze databázi lokální Compose služby `postgres`. Helper nepoužívá `npm`, nespouští službu, migraci ani seed. Zálohy mohou obsahovat citlivá lokální data; ukládej je chráněně. Složka `backups/` je ignorována Gitem.
+
+V kořeni repozitáře, když už lokální PostgreSQL běží:
+
+```powershell
+pwsh -NoProfile -File .\scripts\db-local.ps1 -Action backup
+```
+
+Helper vytvoří `backups/promopilot-<čas>-<id>.dump` ve formátu PostgreSQL custom (`pg_dump -Fc`); neukládá heslo do souboru ani výstupu. Obnova pro ověření vyžaduje cestu k dumpu:
+
+```powershell
+pwsh -NoProfile -File .\scripts\db-local.ps1 -Action restore-check -DumpPath .\backups\promopilot-<čas>-<id>.dump
+```
+
+Restore-check vytvoří novou databázi s náhodným názvem `promopilot_restore_check_<id>`, obnoví do ní dump a ověří počet tabulek. Nikdy nepřijímá cílový název databáze, nemaže databáze a neobnovuje do `promopilot`. Dočasná databáze po ověření zůstane pro inspekci; jméno vypíše helper. Odstraň ji až po kontrole, pouze pod přesně vypsaným názvem, například:
+
+```powershell
+$temporaryDatabase = 'promopilot_restore_check_<id-vypsané-helperem>'
+docker compose exec -T postgres sh -c "PGPASSWORD=`\"`$POSTGRES_PASSWORD`\" dropdb -h 127.0.0.1 -U promopilot $temporaryDatabase"
+```
+
+Před tímto úklidem zkontroluj název proti výstupu helperu; nikdy jej nenahrazuj `promopilot`. Dump je záloha jedné databáze, neobsahuje globální role PostgreSQL. Tento postup zde nebyl spuštěn proti stávající databázi.
+
 # Parta agentů pro VS Code + GitHub Copilot
 Připraveno 12. 10. 2026. Výchozí setup: jeden LEAD a tři specialisté. Soubory `.agent.md` obsahují zároveň konfiguraci i „soul“ (roli, zásady, pracovní postup a formát výsledku). Samostatný `SOUL.md` není nutný a VS Code jej automaticky nepřebírá jako definici agenta.
 

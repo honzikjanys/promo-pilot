@@ -1,45 +1,39 @@
 # PromoPilot — worklog
 
 ## Zadání a akceptační kritéria
-- Autoritativní produktové zadání: `docs/ai/PROJECT.md`, verze 1.2, kapitoly 1–21.
-- Samostatný `PromoPilot-Zadani-pro-AI-agenty.md` a `AGENTS.md` nejsou v repozitáři. Dostupné společné instrukce a agentní profily byly přečteny.
-- Průběžná matice: `docs/ACCEPTANCE.md`, kritéria AC01–AC24 a AI-D01–AI-D08.
-- SalesApp API a produkční XLSX kontrakt chybí; pracovní XLSX profil musí být označen jako neověřený.
+- Autoritativní produktové zadání: `docs/ai/PROJECT.md`, verze 1.2, kapitoly 1–21. Samostatný `PromoPilot-Zadani-pro-AI-agenty.md` není v dostupném workspace.
+- Průběžná matice: `docs/ACCEPTANCE.md`, AC01–AC24 a AI-D01–AI-D08. Kritéria se označují jako ověřená pouze po konkrétním důkazu.
+- SalesApp API ani cílový produkční XLSX kontrakt nejsou dodány. Produkční kompatibilita zůstává neověřená; pracovní profil se nesmí vydávat za potvrzený.
+- Bez veřejného/produkčního nasazení. Nejsou dostupná referenční klientská XLSX data; testy používají syntetické hodnoty.
 
-## Ověřený kontext a předpoklady
-- Repo původně obsahovalo jen `.github/`, `docs/ai/` a `README-SETUP.md`; žádný aplikační kód ani závislosti.
-- Git: `main`, bez existujících commitů a bez dosažitelného `origin/main`; všechny původní soubory jsou necommitnuté a byly zachovány.
-- Dostupné: Node.js, npm, Docker CLI. `rg` není dostupný. `docker info` selhal, protože Docker Desktop Linux engine/daemon neběží. PostgreSQL server ani `psql` nebyly nalezeny.
-- Návrh: TypeScript/React/Node modulární monolit s PostgreSQL a Compose odpovídá návrhu zadání; lokální databázové ověření čeká na spuštění Dockeru.
-- Nejsou k dispozici uživatelské referenční XLSX soubory; používají se pouze syntetická testovací data.
+## Ověřený kontext
+- Stack: Next.js 16.4.0, React 19.3.0, TypeScript 5.9.3, NextAuth 4.24.15, PostgreSQL 17 Alpine, Docker Compose; npm skripty jsou v `package.json`.
+- Aplikace obsahuje přihlášení, workspace membership, konceptovou promo akci, scoped workspace/promotion endpointy, migraci 001 a dvě oddělená demo klientská data. Workflow, dotazníky, prodejny/panely, soubory, export/import, výsledky a issues ještě implementované nejsou.
+- Původní Docker Compose PostgreSQL byl ověřen jako `healthy`; na jeho volume se migrace ani seed v této práci nespouštěly. Oddělený syntetický Compose projekt úspěšně provedl migraci, demo seed, dump a restore-check do nové DB.
+- `.env` je ignorovaný a nebyl čten, měněn ani přidán do Git. V repozitáři nejsou potvrzené referenční klientské soubory.
+- Git: `main`; první commit vznikl z prověřeného počátečního projektového obsahu. `origin/main` není dostupný (`[gone]`); push nebyl proveden.
 
-## Plán a vlastnictví souborů
-- LEAD: `docs/ARCHITECTURE.md`, `docs/ACCEPTANCE.md`, tento worklog a integrace.
-- DEVELOPER: aplikační zdroj, migrace, UI/API a jejich testy podle architektonického kontraktu.
-- QUALITY: nezávislé review/test plán a pouze přidělená testovací dokumentace/fixtures.
-- DEVOPS: runtime, Compose, CI a provozní dokumentace; bez produkčního nasazení.
-- Etapy a gate jsou v `docs/ARCHITECTURE.md` (foundation → planning → workflow → delivery → results → release candidate).
+## Architektura a tým
+- Technologický návrh, datový model, stavové přechody, oprávnění, API resource kontrakty a etapy jsou v `docs/ARCHITECTURE.md`.
+- LEAD vlastní architekturu, matici, tento worklog, integraci a commity. DEVELOPER implementuje aplikační řezy. QUALITY nezávisle kontroluje každý dokončený commit. DEVOPS vlastní provoz, CI a přípravu vydání podle potřeby.
+- V jednom společném worktree zapisoval vždy jen jeden agent; paralelní worktrees nebyly potřeba. Žádný push, vzdálený merge ani deploy.
+- Budoucí AI datová připravenost je součástí modelu, nikoli runtime: bez AI funkcí, forecastů, doporučování nebo AI UI.
 
-## API / datové kontrakty
-- Základní architektura, datové invarianty, stavy, scope/role, REST resource kontrakt a chyby: `docs/ARCHITECTURE.md`.
-- Neměnné schválené revize, snapshoty, importní provenance, exportní batch a izolace klientů jsou povinné.
-- AI datový základ se implementuje bez AI runtime, forecastu, automatického doporučování či AI UI.
+## Dokončené commity a QUALITY
+- `8cb2544` — `chore: capture PromoPilot initial project snapshot`; počáteční snapshot již implementované aplikace, nikoli prázdný scaffold. QUALITY zaznamenal otevřené mezery AC05–08, AC23/24 a tenant invariant autora.
+- `d194ee3` — `fix: secure local demo seed credentials`; odstraněno známé demo heslo z kódu a stdout, opakovaný seed nepřepisuje hash hesla, seed je opt-in a lokální only, repair doplňuje pouze chybějící seed config. QUALITY nalezl `pg ?host=` override a únik chybné URL.
+- `e889814` — `fix: validate local seed database targets`; policy používá efektivní host parseru `pg`, chybná URL neuniká z lokální opravy. QUALITY potvrdil P1/P2 uzavřené a našel validní ne-PostgreSQL URL.
+- `b8d9d91` — `fix: reject invalid database repair schemes`; lokální port repair odmítá jiná URL schémata před zápisem. QUALITY: bez nálezů v kontrolovaném rozsahu, P3 uzavřeno.
 
-## Implementace a předání
-- Dokončeno: repository inventura a technický kontrakt (discovery dokumentace).
-- Čeká na delegované vertikální implementační etapy a jednotlivá QUALITY předání.
+## Akceptační stav
+- AC01 částečně ověřeno jen pro workspace/promotion scoped query a cross-workspace FK. `tests/tenant-promotions.test.ts`: 5/5; souborové/download/export/import/comment cesty zatím nejsou.
+- AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
+- AC24 částečně ověřeno izolovaným Compose projektem: migrace 001 aplikována, syntetický dvou-tenant seed prošel, custom-format backup obnoven do nové databáze se 7 tabulkami. Testovací projekt/volume/dump odstraněny; původní PostgreSQL zůstal healthy. HTTP start aplikace a celý clean-environment workflow ještě nejsou ověřené.
+- Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.
+- Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint` a `git diff --check` prošly po poslední opravě.
+- Počáteční `npm run build` prošel před seed opravami; build po těchto skriptových změnách nebyl znovu spuštěn.
 
-## Testy — příkaz, výsledek, omezení
-- `git status --short --branch`: čistý strom před úpravou; repo bez commitů, remote tracking branch nedostupná.
-- `Get-Command node, npm, docker, psql`: Node/npm/Docker CLI dostupné; `psql` chybí.
-- `docker info --format '{{.ServerVersion}}'`: selhalo; Docker daemon není spuštěný.
-- Editor diagnostics pro `docs/ARCHITECTURE.md`: bez chyb.
-- Zatím není k dispozici aplikace, proto žádné testy produktu nelze tvrdit jako provedené.
-
-## Review a opravy
-- QUALITY review zatím neprovedeno. Každá dokončená část vyžaduje oddělené ověření a případné opakování po opravách.
-
-## Výsledek a zbývající kroky
-- Implementováno: discovery/architektonické podklady a sledovací matice; aplikace zatím implementována není.
-- Blokace lokálního runtime: spusťte Docker Desktop, aby šla ověřit databáze/Compose.
-- Další: vytvořit runnable foundation, přidat syntetický dvouklientský seed, testovat tenant izolaci, a postupovat etapami. Produkční exportní kompatibilita, SalesApp, produkční hosting/SSO/retence zůstávají neověřené.
+## Další kroky
+- DEVOPS připravil Windows runbook a backup/restore helper v `README-SETUP.md` a `scripts/db-local.ps1`; syntaxe helperu, Compose config a ignore pravidlo jsou ověřené. Izolovaný smoke test uvedený výše nezasáhl původní volume.
+- Další: spustit aplikaci proti izolovaným syntetickým datům a ověřit HTTP/login/workspace/promotion flow; potom pokračovat plánováním, dotazníky/snapshoty, schvalováním agenturou, export/import a realizací.
+- Produkční Excel import, UPDATE/CANCEL kompatibilita, SalesApp, hosting, SSO, retence a obnova ze záloh zůstávají neověřené.

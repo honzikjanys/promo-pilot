@@ -2,6 +2,7 @@ node_modules/
 .next/
 out/
 coverage/
+backups/
 .env
 .env.*
 !.env.example

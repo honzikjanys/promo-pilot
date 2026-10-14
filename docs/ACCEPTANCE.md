@@ -4,7 +4,7 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 
 | ID | Očekávaný výsledek | Implementace / test | Stav |
 |---|---|---|---|
-| AC01 | Klient A nemůže načíst detail, soubor, export, import ani komentář klienta B změnou ID. | Tenant izolace všech endpointů a souborů; integration tests. | Plánováno |
+| AC01 | Klient A nemůže načíst detail, soubor, export, import ani komentář klienta B změnou ID. | Částečně: workspace/promotion dotazy a cross-workspace current-revision FK; `tests/tenant-promotions.test.ts` (5 testů). Soubory, exporty, importy a komentáře zatím neexistují. | Částečně ověřeno |
 | AC02 | CDU dostane výchozí dotazník; úprava kopie nemění šablonu. | Template version + action snapshot; regression test. | Plánováno |
 | AC03 | Změna typu nepřepíše vlastní otázky bez potvrzení. | Explicitní preview/confirmation; UI test. | Plánováno |
 | AC04 | Podmíněná povinnost funguje v náhledu a cyklus nelze publikovat. | Deklarativní validátor podmínek; unit tests. | Plánováno |
@@ -27,8 +27,8 @@ Stav je průběžný. `Plánováno` znamená, že kritérium ještě není imple
 | AC21 | Uzavření problému bez nové kontroly nemění poslední pozorovaný status. | Issue/observation separation test. | Plánováno |
 | AC22 | Frekvence při návštěvě bez dat návštěv nevytváří domyšlené porušení. | Frequency evaluation boundary test. | Plánováno |
 | AC23 | Soubor je privátní; formule a malicious upload jsou bezpečně odmítnuty/ošetřeny. | Authorization, content validation, export injection tests. | Plánováno |
-| AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Clean-environment operational smoke/restore test. | Plánováno |
-| AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Revision snapshot regression test. | Plánováno |
+| AC24 | Lokální start, migrace, seed, záloha a obnova odpovídají dokumentaci. | Částečně: izolovaný PostgreSQL Compose projekt prošel migrací, syntetickým seedem, custom-format zálohou a obnovou do nové DB (7 tabulek). HTTP start aplikace a úplný clean-environment postup ještě ověřeny nebyly. | Částečně ověřeno |
+| AI-D01 | Změna parametrů/panelu/klasifikace nezmění historický snapshot. | Částečně: promotion revision chrání DB trigger proti UPDATE/DELETE a test ověřuje neměnnost. Panely a verzované číselníky zatím nejsou implementované. | Částečně ověřeno |
 | AI-D02 | Více důvodů a původní text se uchovají bez duplicitního počítání kontroly. | Observation/reason persistence test. | Plánováno |
 | AI-D03 | observed_at a received_at jsou oddělené; oprava zachová původní záznam i pořadí dostupnosti. | Provenance/correction test. | Plánováno |
 | AI-D04 | Absence, UNKNOWN, nula a NOT_APPLICABLE se liší; minimální import funguje. | Nullable/status/import compatibility tests. | Plánováno |
