@@ -1,26 +1,34 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
+import type { Database } from "@/lib/db-types";
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const migrationNames = ["001_stage1.sql", "002_store_reference_data.sql"];
 
-try {
-  await pool.query(`
+export async function applyMigrations(
+  database: Database,
+  migrationsDirectory = resolve("migrations"),
+): Promise<void> {
+  await database.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       name text PRIMARY KEY,
       applied_at timestamptz NOT NULL DEFAULT now()
     )
   `);
-  const migrationName = "001_stage1.sql";
-  const alreadyApplied = await pool.query(
-    "SELECT 1 FROM schema_migrations WHERE name = $1",
-    [migrationName],
-  );
-  if (alreadyApplied.rowCount) {
-    console.log(`${migrationName}: již aplikována`);
-  } else {
-    const sql = await readFile(resolve("migrations", migrationName), "utf8");
-    const client = await pool.connect();
+
+  for (const migrationName of migrationNames) {
+    const alreadyApplied = await database.query(
+      "SELECT 1 FROM schema_migrations WHERE name = $1",
+      [migrationName],
+    );
+    if (alreadyApplied.rows.length) {
+      console.log(`${migrationName}: již aplikována`);
+      continue;
+    }
+
+    const sql = await readFile(resolve(migrationsDirectory, migrationName), "utf8");
+    const client = await database.connect();
     try {
       await client.query("BEGIN");
       await client.query(sql);
@@ -34,6 +42,17 @@ try {
       client.release();
     }
   }
-} finally {
-  await pool.end();
+}
+
+async function main() {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  try {
+    await applyMigrations(pool as unknown as Database);
+  } finally {
+    await pool.end();
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  await main();
 }

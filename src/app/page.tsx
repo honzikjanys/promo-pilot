@@ -48,7 +48,10 @@ export default async function HomePage({
           <>
             <section className="page-heading">
               <div><p className="eyebrow">PLÁNOVÁNÍ</p><h1>Promo akce</h1></div>
-              <span className="count-label">{promotions.length} {promotions.length === 1 ? "koncept" : "konceptů"}</span>
+              <div className="heading-actions">
+                <Link className="back-link" href={`/stores?workspace=${workspace.id}`}>Řetězce a prodejny</Link>
+                <span className="count-label">{promotions.length} {promotions.length === 1 ? "koncept" : "konceptů"}</span>
+              </div>
             </section>
             <section className="promotion-list" aria-label="Koncepty promo akcí">
               {promotions.length === 0 ? (
