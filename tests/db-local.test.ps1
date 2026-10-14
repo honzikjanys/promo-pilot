@@ -9,6 +9,8 @@ $global:containerCleanupPaths = @()
 $global:mockDockerCpFailure = $true
 $global:pgRestoreListExitCode = 0
 $global:pgRestoreListCalls = 0
+$global:pgRestoreListPaths = @()
+$global:dockerCpValidationTargetPaths = @()
 $global:finalDumpPresentAtValidation = $false
 $global:composeExecCommands = @()
 $global:mockArchiveBytes = [System.Text.Encoding]::ASCII.GetBytes("MOCK-ARCHIVE-OK")
@@ -39,6 +41,7 @@ function global:docker {
     }
     if (($args -join " ") -match "(^|\s)pg_restore\s+--list(\s|$)") {
       $global:pgRestoreListCalls++
+      $global:pgRestoreListPaths += [string]$args[-1]
       $backupDirectory = Join-Path (Get-Location) "backups"
       if (@(Get-ChildItem -LiteralPath $backupDirectory -File -Filter "*.dump" -ErrorAction SilentlyContinue).Count -gt 0) {
         $global:finalDumpPresentAtValidation = $true
@@ -64,6 +67,9 @@ function global:docker {
       return
     }
     if ($destination -like "mock-postgres-container:/tmp/*") {
+      if ($global:dockerCpCalls -eq 2) {
+        $global:dockerCpValidationTargetPaths += $destination.Substring("mock-postgres-container:".Length)
+      }
       return
     }
     throw "Unexpected mocked docker cp invocation."
@@ -78,8 +84,19 @@ function Reset-MockCalls {
   $global:containerCleanupPaths = @()
   $global:pgRestoreListExitCode = 0
   $global:pgRestoreListCalls = 0
+  $global:pgRestoreListPaths = @()
+  $global:dockerCpValidationTargetPaths = @()
   $global:finalDumpPresentAtValidation = $false
   $global:composeExecCommands = @()
+}
+
+function Assert-BackupValidationTarget {
+  if ($global:dockerCpValidationTargetPaths.Count -ne 1 -or
+    $global:pgRestoreListPaths.Count -ne 1 -or
+    $global:pgRestoreListPaths[0] -cne $global:dockerCpValidationTargetPaths[0] -or
+    $global:dockerCpValidationTargetPaths[0] -notmatch "^/tmp/promopilot-backup-check-[0-9a-f]{32}\.dump$") {
+    throw "pg_restore --list did not validate the exact copied backup-check path."
+  }
 }
 
 function New-TestProjectDirectory {
@@ -198,6 +215,7 @@ try {
     if ($global:pgRestoreListCalls -ne 1 -or $global:finalDumpPresentAtValidation) {
       throw "The final dump was visible before pg_restore --list validated the partial archive."
     }
+    Assert-BackupValidationTarget
     if ($global:composeCalls -ne 1 -or $global:pgDumpCalls -ne 1 -or $global:dockerCpCalls -ne 2) {
       throw "The successful backup did not complete the expected mocked Docker operations."
     }
@@ -245,6 +263,7 @@ try {
     if ($global:pgRestoreListCalls -ne 1 -or $global:dockerCpCalls -ne 2) {
       throw "The validation-failure backup did not reach archive validation after both copies."
     }
+    Assert-BackupValidationTarget
     if ($global:containerCleanupPaths.Count -ne 2 -or
       @($global:containerCleanupPaths | Where-Object { $_ -notmatch "^/tmp/promopilot-backup(?:-check)?-[0-9a-f]{32}\.dump$" }).Count -ne 0 -or
       @($global:containerCleanupPaths | Where-Object { $_ -match "^/tmp/promopilot-backup-[0-9a-f]{32}\.dump$" }).Count -ne 1 -or
