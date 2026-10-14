@@ -9,6 +9,7 @@ import {
 } from "../scripts/seed-questionnaires";
 import {
   createQuestionnaire,
+  getQuestionnaireVersion,
   getEffectiveQuestionnaireMapping,
   listQuestionnaires,
   publishQuestionnaireVersion,
@@ -208,6 +209,19 @@ describe("questionnaire contracts", () => {
     });
   });
 
+  it("keeps Tichá promoce unconfigured until an administrator explicitly chooses NONE", async () => {
+    await seedSharedQuestionnaires(db);
+    await expect(getEffectiveQuestionnaireMapping(db, adminA, workspaceA, "Ticha promocni akce")).resolves.toMatchObject({
+      configured: false, source: null, mode: null,
+    });
+    await setQuestionnaireMapping(db, adminA, {
+      workspaceId: workspaceA, promotionType: "Ticha promocni akce", mode: "NONE",
+    });
+    await expect(getEffectiveQuestionnaireMapping(db, adminA, workspaceA, "Ticha promocni akce")).resolves.toMatchObject({
+      configured: true, source: "WORKSPACE", mode: "NONE",
+    });
+  });
+
   it("denies reader writes and hides other workspaces and their template versions", async () => {
     await seedSharedQuestionnaires(db);
     await expect(listQuestionnaires(db, adminA, workspaceB)).rejects.toBeInstanceOf(QuestionnaireAccessError);
@@ -216,6 +230,12 @@ describe("questionnaire contracts", () => {
     })).rejects.toBeInstanceOf(QuestionnaireForbiddenError);
     await expect(createQuestionnaire(db, readerA, {
       workspaceId: workspaceA, key: "reader-template", name: "Forbidden", definition: parsedValidDefinition,
+    })).rejects.toBeInstanceOf(QuestionnaireForbiddenError);
+    await expect(setQuestionnaireMapping(db, requesterA, {
+      workspaceId: workspaceA, promotionType: "CDU", mode: "NONE",
+    })).rejects.toBeInstanceOf(QuestionnaireForbiddenError);
+    await expect(setQuestionnaireMapping(db, readerA, {
+      workspaceId: workspaceA, promotionType: "CDU", mode: "NONE",
     })).rejects.toBeInstanceOf(QuestionnaireForbiddenError);
     const foreign = await createQuestionnaire(db, adminB, {
       workspaceId: workspaceB, key: "foreign-template", name: "Foreign", definition: parsedValidDefinition,
@@ -230,13 +250,55 @@ describe("questionnaire contracts", () => {
     await createQuestionnaire(db, adminA, {
       workspaceId: workspaceA, key: "only-a", name: "A only", definition: parsedValidDefinition,
     });
+    const publishedOwn = await createQuestionnaire(db, adminA, {
+      workspaceId: workspaceA, key: "published-a", name: "Published A", definition: parsedValidDefinition,
+    });
+    await updateQuestionnaireVersion(db, adminA, publishedOwn.versionId, {
+      expectedVersion: 1, definition: parsedValidDefinition,
+    });
+    await publishQuestionnaireVersion(db, adminA, publishedOwn.versionId, 2);
     await createQuestionnaire(db, adminB, {
       workspaceId: workspaceB, key: "only-b", name: "B only", definition: parsedValidDefinition,
     });
     const visible = await listQuestionnaires(db, readerA, workspaceA);
-    expect(visible.map((template) => template.key)).toEqual(["cdu", "cdu-pos", "letakova-akce", "ukol", "only-a"]);
+    expect(visible.map((template) => template.key)).toEqual(["cdu", "cdu-pos", "only-a", "published-a"]);
+    expect(visible.map((template) => template.name)).toEqual(["CDU", "CDU s POS", "A only", "Published A"]);
+    expect(visible.some((template) => ["letakova-akce", "ukol"].includes(template.key))).toBe(false);
     expect(visible.every((template) => template.scope === "AGENCY" || template.workspaceId === workspaceA)).toBe(true);
     expect(visible[0].versions[0]).not.toHaveProperty("definition");
+    expect(visible.find((template) => template.key === "only-a")?.versions.map((version) => version.status)).toEqual(["DRAFT"]);
+    expect(visible.find((template) => template.key === "published-a")?.versions.map((version) => version.status)).toEqual([
+      "PUBLISHED",
+    ]);
+    expect(visible.filter((template) => template.scope === "AGENCY")
+      .flatMap((template) => template.versions).every((version) => version.status === "PUBLISHED")).toBe(true);
+  });
+
+  it("reads shared and own versions for workspace members without disclosing foreign versions", async () => {
+    await seedSharedQuestionnaires(db);
+    const own = await createQuestionnaire(db, adminA, {
+      workspaceId: workspaceA, key: "readable-draft", name: "Readable draft", definition: parsedValidDefinition,
+    });
+    const foreign = await createQuestionnaire(db, adminB, {
+      workspaceId: workspaceB, key: "private-draft", name: "Private draft", definition: parsedValidDefinition,
+    });
+    await expect(getQuestionnaireVersion(db, readerA, workspaceA, own.versionId)).resolves.toMatchObject({
+      id: own.versionId, scope: "WORKSPACE", status: "DRAFT", definition: parsedValidDefinition,
+    });
+    const shared = (await listQuestionnaires(db, readerA, workspaceA)).find((template) => template.scope === "AGENCY");
+    await expect(getQuestionnaireVersion(db, readerA, workspaceA, shared!.versions[0].id)).resolves.toMatchObject({
+      scope: "AGENCY", status: "PUBLISHED",
+    });
+    const sharedDraft = (await engine.query<{ id: string }>(
+      `SELECT v.id FROM questionnaire_template_versions v
+         JOIN questionnaire_templates t ON t.id = v.template_id
+        WHERE t.scope = 'AGENCY' AND v.status = 'DRAFT' LIMIT 1`,
+    )).rows[0];
+    expect(sharedDraft).toBeDefined();
+    await expect(getQuestionnaireVersion(db, readerA, workspaceA, sharedDraft.id))
+      .rejects.toBeInstanceOf(QuestionnaireNotFoundError);
+    await expect(getQuestionnaireVersion(db, readerA, workspaceA, foreign.versionId))
+      .rejects.toBeInstanceOf(QuestionnaireNotFoundError);
   });
 
   it("rejects missing question references, self/cyclic dependencies, and invalid option IDs", () => {

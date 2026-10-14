@@ -3,6 +3,7 @@ import { z } from "zod";
 import { apiError, currentUserId } from "@/lib/api-auth";
 import { database } from "@/lib/db";
 import {
+  getQuestionnaireVersion,
   QuestionnaireAccessError,
   QuestionnaireConflictError,
   QuestionnaireForbiddenError,
@@ -10,6 +11,26 @@ import {
   updateQuestionnaireVersion,
   updateQuestionnaireVersionSchema,
 } from "@/lib/questionnaire-service";
+
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const userId = await currentUserId();
+  if (!userId) return apiError(401, "UNAUTHENTICATED", "Přihlášení vypršelo.");
+  const { id } = await context.params;
+  const workspaceId = z.uuid().safeParse(new URL(request.url).searchParams.get("workspaceId"));
+  if (!z.uuid().safeParse(id).success || !workspaceId.success) {
+    return apiError(404, "NOT_FOUND", "Verze dotazníku nebyla nalezena.");
+  }
+  try {
+    return NextResponse.json({
+      version: await getQuestionnaireVersion(database, userId, workspaceId.data, id),
+    });
+  } catch (error) {
+    if (error instanceof QuestionnaireAccessError || error instanceof QuestionnaireNotFoundError) {
+      return apiError(404, "NOT_FOUND", "Verze dotazníku nebyla nalezena.");
+    }
+    throw error;
+  }
+}
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   const userId = await currentUserId();

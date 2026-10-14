@@ -1,147 +1,14 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Database, Queryable } from "@/lib/db-types";
+import {
+  questionnaireDefinitionSchema,
+  promotionTypes,
+} from "@/lib/questionnaire-definition";
+import type { QuestionnaireDefinition } from "@/lib/questionnaire-definition";
 
-export const promotionTypes = [
-  "CDU",
-  "Letakova akce",
-  "Ukol",
-  "Info o letaku",
-  "Ticha promocni akce",
-] as const;
-
-const scalarSchema = z.union([
-  z.string().max(500),
-  z.number().finite(),
-  z.boolean(),
-  z.null(),
-]);
-
-export const questionnaireConditionSchema: z.ZodType<QuestionnaireCondition> = z.lazy(() =>
-  z.discriminatedUnion("op", [
-    z.object({ op: z.literal("equals"), questionId: z.uuid(), value: scalarSchema }).strict(),
-    z.object({ op: z.literal("notEquals"), questionId: z.uuid(), value: scalarSchema }).strict(),
-    z.object({ op: z.literal("includes"), questionId: z.uuid(), optionId: z.uuid() }).strict(),
-    z.object({ op: z.literal("isEmpty"), questionId: z.uuid() }).strict(),
-    z.object({ op: z.literal("and"), conditions: z.array(questionnaireConditionSchema).min(2).max(20) }).strict(),
-    z.object({ op: z.literal("or"), conditions: z.array(questionnaireConditionSchema).min(2).max(20) }).strict(),
-  ]),
-);
-
-export type QuestionnaireCondition =
-  | { op: "equals" | "notEquals"; questionId: string; value: string | number | boolean | null }
-  | { op: "includes"; questionId: string; optionId: string }
-  | { op: "isEmpty"; questionId: string }
-  | { op: "and" | "or"; conditions: QuestionnaireCondition[] };
-
-const optionSchema = z.object({
-  id: z.uuid(),
-  label: z.string().trim().min(1).max(200),
-}).strict();
-
-const questionSchema = z.object({
-  id: z.uuid(),
-  type: z.enum(["yesNo", "number", "decimal", "singleChoice", "multiChoice", "text", "checkbox", "photo"]),
-  label: z.string().trim().min(1).max(500),
-  helpText: z.string().max(2000).optional(),
-  required: z.boolean().default(false),
-  options: z.array(optionSchema).max(100).optional(),
-  condition: questionnaireConditionSchema.optional(),
-}).strict();
-
-export const questionnaireDefinitionSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  description: z.string().max(2000).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  questions: z.array(questionSchema).max(200),
-}).strict().superRefine((definition, context) => {
-  const questions = new Map<string, (typeof definition.questions)[number]>();
-  const optionIds = new Set<string>();
-  for (const [index, question] of definition.questions.entries()) {
-    if (questions.has(question.id)) {
-      context.addIssue({ code: "custom", path: ["questions", index, "id"], message: "ID otázky není jedinečné." });
-    }
-    questions.set(question.id, question);
-    if (["singleChoice", "multiChoice"].includes(question.type) && !question.options?.length) {
-      context.addIssue({ code: "custom", path: ["questions", index, "options"], message: "Výběrová otázka musí mít alespoň jednu možnost." });
-    }
-    if (!["singleChoice", "multiChoice"].includes(question.type) && question.options !== undefined) {
-      context.addIssue({ code: "custom", path: ["questions", index, "options"], message: "Tento typ otázky možnosti nepodporuje." });
-    }
-    for (const option of question.options ?? []) {
-      if (optionIds.has(option.id)) {
-        context.addIssue({ code: "custom", path: ["questions", index, "options"], message: "ID možnosti není v šabloně jedinečné." });
-      }
-      optionIds.add(option.id);
-    }
-  }
-
-  const edges = new Map<string, Set<string>>();
-  const inspectCondition = (
-    condition: QuestionnaireCondition,
-    dependentId: string,
-    path: (string | number)[],
-  ) => {
-    if ("conditions" in condition) {
-      condition.conditions.forEach((child, index) => inspectCondition(child, dependentId, [...path, "conditions", index]));
-      return;
-    }
-    const referenced = questions.get(condition.questionId);
-    if (!referenced) {
-      context.addIssue({ code: "custom", path, message: "Podmínka odkazuje na neexistující otázku." });
-      return;
-    }
-    if (condition.questionId === dependentId) {
-      context.addIssue({ code: "custom", path, message: "Otázka nemůže záviset sama na sobě." });
-    }
-    const dependencies = edges.get(dependentId) ?? new Set<string>();
-    dependencies.add(condition.questionId);
-    edges.set(dependentId, dependencies);
-
-    if (condition.op === "includes") {
-      if (referenced.type !== "multiChoice" || !referenced.options?.some((option) => option.id === condition.optionId)) {
-        context.addIssue({ code: "custom", path, message: "Podmínka obsahuje neplatnou možnost nebo typ otázky." });
-      }
-    } else if (condition.op === "equals" || condition.op === "notEquals") {
-      if (["singleChoice", "multiChoice"].includes(referenced.type)) {
-        if (typeof condition.value !== "string" || !referenced.options?.some((option) => option.id === condition.value)) {
-          context.addIssue({ code: "custom", path, message: "Podmínka odkazuje na neplatné ID možnosti." });
-        }
-      } else if ((["yesNo", "checkbox"].includes(referenced.type) && typeof condition.value !== "boolean")
-        || (["number", "decimal"].includes(referenced.type) && typeof condition.value !== "number")
-        || (referenced.type === "text" && typeof condition.value !== "string")
-        || referenced.type === "photo") {
-        context.addIssue({ code: "custom", path, message: "Hodnota podmínky neodpovídá typu odkazované otázky." });
-      }
-    }
-  };
-
-  definition.questions.forEach((question, index) => {
-    if (question.condition) inspectCondition(question.condition, question.id, ["questions", index, "condition"]);
-  });
-
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-  const hasCycle = (questionId: string): boolean => {
-    if (visiting.has(questionId)) return true;
-    if (visited.has(questionId)) return false;
-    visiting.add(questionId);
-    for (const dependency of edges.get(questionId) ?? []) {
-      if (hasCycle(dependency)) return true;
-    }
-    visiting.delete(questionId);
-    visited.add(questionId);
-    return false;
-  };
-  for (const questionId of questions.keys()) {
-    if (hasCycle(questionId)) {
-      context.addIssue({ code: "custom", path: ["questions"], message: "Podmínky obsahují cyklus." });
-      break;
-    }
-  }
-});
-
-export type QuestionnaireDefinition = z.infer<typeof questionnaireDefinitionSchema>;
+export { questionnaireConditionSchema, questionnaireDefinitionSchema, promotionTypes } from "@/lib/questionnaire-definition";
+export type { QuestionnaireCondition, QuestionnaireDefinition } from "@/lib/questionnaire-definition";
 
 export const createQuestionnaireSchema = z.object({
   workspaceId: z.uuid(),
@@ -227,6 +94,23 @@ export interface PublishedQuestionnaireOption {
   definition: QuestionnaireDefinition;
 }
 
+export interface QuestionnaireVersionDetails {
+  id: string;
+  templateId: string;
+  templateKey: string;
+  templateName: string;
+  scope: "AGENCY" | "WORKSPACE";
+  workspaceId: string | null;
+  versionNo: number;
+  status: "DRAFT" | "PUBLISHED";
+  schemaVersion: number;
+  definition: QuestionnaireDefinition;
+  contentHash: string;
+  lockVersion: number;
+  createdAt: Date;
+  publishedAt: Date | null;
+}
+
 async function requireMembership(
   db: Queryable,
   userId: string,
@@ -290,15 +174,46 @@ export async function listQuestionnaires(
               'schemaVersion', v.schema_version,
               'contentHash', v.content_hash, 'lockVersion', v.lock_version,
               'createdBy', v.created_by, 'createdAt', v.created_at, 'publishedAt', v.published_at
-            ) ORDER BY v.version_no DESC) FILTER (WHERE v.id IS NOT NULL), '[]'::jsonb) AS versions
+            ) ORDER BY v.version_no DESC) FILTER (
+              WHERE v.id IS NOT NULL AND (t.scope <> 'AGENCY' OR v.status = 'PUBLISHED')
+            ), '[]'::jsonb) AS versions
        FROM questionnaire_templates t
        LEFT JOIN questionnaire_template_versions v ON v.template_id = t.id
-      WHERE t.scope = 'AGENCY' OR t.workspace_id = $1
+      WHERE (t.scope = 'AGENCY' AND EXISTS (
+            SELECT 1 FROM questionnaire_template_versions published
+             WHERE published.template_id = t.id AND published.status = 'PUBLISHED'
+           ))
+        OR (t.scope = 'WORKSPACE' AND t.workspace_id = $1)
       GROUP BY t.id
       ORDER BY t.scope, t.name, t.id`,
     [workspaceId],
   );
   return result.rows;
+}
+
+export async function getQuestionnaireVersion(
+  db: Queryable,
+  userId: string,
+  workspaceId: string,
+  versionId: string,
+): Promise<QuestionnaireVersionDetails> {
+  await requireMembership(db, userId, workspaceId);
+  const result = await db.query<QuestionnaireVersionDetails>(
+    `SELECT v.id, t.id AS "templateId", t.template_key AS "templateKey", t.name AS "templateName",
+            t.scope, t.workspace_id AS "workspaceId", v.version_no AS "versionNo", v.status,
+            v.schema_version AS "schemaVersion", v.definition, v.content_hash AS "contentHash",
+            v.lock_version AS "lockVersion", v.created_at AS "createdAt", v.published_at AS "publishedAt"
+       FROM questionnaire_template_versions v
+       JOIN questionnaire_templates t ON t.id = v.template_id
+      WHERE v.id = $1 AND (
+        (t.scope = 'AGENCY' AND v.status = 'PUBLISHED')
+        OR (t.scope = 'WORKSPACE' AND t.workspace_id = $2)
+      )`,
+    [versionId, workspaceId],
+  );
+  const version = result.rows[0];
+  if (!version) throw new QuestionnaireNotFoundError("Questionnaire version not found");
+  return { ...version, definition: questionnaireDefinitionSchema.parse(version.definition) };
 }
 
 export async function listPublishedQuestionnaireOptions(
