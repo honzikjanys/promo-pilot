@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -129,6 +130,122 @@ async function publishWorkspaceTemplate(definition: typeof definitionA = definit
 }
 
 describe("immutable promotion questionnaire snapshots", () => {
+  it("backfills pre-existing promotion revisions when migration 007 is applied", async () => {
+    const legacyEngine = new PGlite();
+    const legacyQueryable: Queryable = {
+      query: async <Row>(text: string, values: readonly unknown[] = []) => {
+        const result = await legacyEngine.query<Row>(text, [...values]);
+        return { rows: result.rows };
+      },
+    };
+    const legacyDb: Database = {
+      ...legacyQueryable,
+      connect: async () => ({
+        query: legacyQueryable.query.bind(legacyQueryable),
+        release: () => undefined,
+      }),
+    };
+
+    try {
+      for (const migration of [
+        "001_stage1.sql",
+        "002_store_reference_data.sql",
+        "003_store_panels.sql",
+        "004_store_panel_sealing_upgrade.sql",
+        "005_promotion_store_snapshots.sql",
+        "006_questionnaires.sql",
+      ]) {
+        await legacyEngine.exec(await readFile(`${migrationDirectory}/${migration}`, "utf8"));
+      }
+
+      const user = await legacyEngine.query<{ id: string }>(
+        `INSERT INTO users (email, password_hash, display_name)
+         VALUES ('legacy-revision@example.test', 'synthetic', 'Legacy') RETURNING id`,
+      );
+      const organization = await legacyEngine.query<{ id: string }>(
+        "INSERT INTO organizations (name) VALUES ('Legacy test') RETURNING id",
+      );
+      const clientWorkspace = await legacyEngine.query<{ id: string }>(
+        `INSERT INTO client_workspaces (organization_id, name, slug)
+         VALUES ($1, 'Legacy workspace', 'legacy-questionnaire-migration') RETURNING id`,
+        [organization.rows[0].id],
+      );
+      await legacyEngine.query(
+        "INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, 'requester')",
+        [user.rows[0].id, clientWorkspace.rows[0].id],
+      );
+      await legacyEngine.query("BEGIN");
+      const promotion = await legacyEngine.query<{ id: string }>(
+        `INSERT INTO promotions (workspace_id, promotion_code, created_by)
+         VALUES ($1, 'LEGACY-007', $2) RETURNING id`,
+        [clientWorkspace.rows[0].id, user.rows[0].id],
+      );
+      const revision = await legacyEngine.query<{ id: string }>(
+        `INSERT INTO promotion_revisions
+           (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+            start_date, end_date, snapshot, content_hash, created_by)
+         VALUES ($1, $2, 1, 'Old revision', 'Synthetic product', 'CDU',
+                 '2026-11-02', '2026-11-15', '{}'::jsonb, repeat('a', 64), $3)
+         RETURNING id`,
+        [promotion.rows[0].id, clientWorkspace.rows[0].id, user.rows[0].id],
+      );
+      await legacyEngine.query(
+        "UPDATE promotions SET current_revision_id = $1 WHERE id = $2",
+        [revision.rows[0].id, promotion.rows[0].id],
+      );
+      await legacyEngine.query("COMMIT");
+
+      await legacyEngine.query("BEGIN");
+      try {
+        await legacyEngine.exec(
+          await readFile(`${migrationDirectory}/007_promotion_questionnaire_snapshots.sql`, "utf8"),
+        );
+        await legacyEngine.query("COMMIT");
+      } catch (error) {
+        await legacyEngine.query("ROLLBACK");
+        throw error;
+      }
+
+      const migrated = await legacyEngine.query<{
+        questionnaire_mode: string;
+        questionnaire_template_id: string | null;
+        questionnaire_template_version_id: string | null;
+        questionnaire_snapshot: unknown | null;
+        questionnaire_schema_version: number | null;
+        questionnaire_content_hash: string | null;
+        store_snapshot_sealed: boolean;
+      }>(
+        `SELECT questionnaire_mode, questionnaire_template_id,
+                questionnaire_template_version_id, questionnaire_snapshot,
+                questionnaire_schema_version, questionnaire_content_hash,
+                store_snapshot_sealed
+           FROM promotion_revisions WHERE id = $1`,
+        [revision.rows[0].id],
+      );
+      expect(migrated.rows[0]).toEqual({
+        questionnaire_mode: "UNCONFIGURED",
+        questionnaire_template_id: null,
+        questionnaire_template_version_id: null,
+        questionnaire_snapshot: null,
+        questionnaire_schema_version: null,
+        questionnaire_content_hash: null,
+        store_snapshot_sealed: true,
+      });
+      await expect(getPromotion(legacyDb, user.rows[0].id, promotion.rows[0].id))
+        .resolves.toMatchObject({
+          revisionId: revision.rows[0].id,
+          questionnaireMode: "UNCONFIGURED",
+          questionnaireTemplateId: null,
+          questionnaireVersionId: null,
+          questionnaireSnapshot: null,
+          questionnaireSchemaVersion: null,
+          questionnaireContentHash: null,
+        });
+    } finally {
+      await legacyEngine.close();
+    }
+  });
+
   it("snapshots the exact shared CDU version selected by the default mapping", async () => {
     const mapping = await getEffectiveQuestionnaireMapping(db, requester, workspace, "CDU");
     const created = await createPromotion(db, requester, promotionInput("QSNAP-001"));
