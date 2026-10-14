@@ -1,14 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Database, Queryable } from "@/lib/db-types";
+import {
+  getEffectiveQuestionnaireMapping,
+  promotionTypes,
+  questionnaireContentHash,
+  questionnaireDefinitionSchema,
+  type QuestionnaireDefinition,
+} from "@/lib/questionnaire-service";
 
-const promotionTypes = [
-  "CDU",
-  "Letakova akce",
-  "Ukol",
-  "Info o letaku",
-  "Ticha promocni akce",
-] as const;
+const questionnaireChoiceSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("AUTO") }).strict(),
+  z.object({ mode: z.literal("NONE") }).strict(),
+  z.object({ mode: z.literal("TEMPLATE"), templateVersionId: z.uuid() }).strict(),
+]);
 
 export const promotionInputSchema = z.object({
   workspaceId: z.uuid(),
@@ -20,6 +25,7 @@ export const promotionInputSchema = z.object({
   endDate: z.iso.date(),
   panelRevisionId: z.uuid().optional(),
   acknowledgeUnserviceable: z.boolean().default(false),
+  questionnaire: questionnaireChoiceSchema.default({ mode: "AUTO" }),
 }).refine((promotion) => promotion.startDate <= promotion.endDate, {
   message: "Datum do nesmí být před datem od.",
   path: ["endDate"],
@@ -69,6 +75,25 @@ export interface PromotionDetail extends PromotionSummary {
   panelName: string | null;
   panelRevisionNo: number | null;
   storeSnapshot: PromotionStoreSnapshot[];
+  questionnaireMode: "UNCONFIGURED" | "NONE" | "TEMPLATE";
+  questionnaireTemplateId: string | null;
+  questionnaireTemplateKey: string | null;
+  questionnaireTemplateName: string | null;
+  questionnaireVersionId: string | null;
+  questionnaireVersionNo: number | null;
+  questionnaireSchemaVersion: number | null;
+  questionnaireContentHash: string | null;
+  questionnaireSnapshot: QuestionnaireDefinition | null;
+}
+
+interface ResolvedQuestionnaire {
+  mode: "UNCONFIGURED" | "NONE" | "TEMPLATE";
+  templateId: string | null;
+  templateVersionId: string | null;
+  versionNo: number | null;
+  schemaVersion: number | null;
+  contentHash: string | null;
+  definition: QuestionnaireDefinition | null;
 }
 
 interface PanelRevisionSource {
@@ -82,6 +107,70 @@ interface PanelRevisionSource {
 export class WorkspaceAccessError extends Error {}
 
 export class PromotionValidationError extends Error {}
+
+async function resolveQuestionnaire(
+  db: Queryable,
+  userId: string,
+  workspaceId: string,
+  promotionType: (typeof promotionTypes)[number],
+  choice: z.infer<typeof questionnaireChoiceSchema>,
+): Promise<ResolvedQuestionnaire> {
+  let templateVersionId: string | null = null;
+  if (choice.mode === "NONE") {
+    return {
+      mode: "NONE", templateId: null, templateVersionId: null,
+      versionNo: null, schemaVersion: null, contentHash: null, definition: null,
+    };
+  }
+  if (choice.mode === "AUTO") {
+    const mapping = await getEffectiveQuestionnaireMapping(db, userId, workspaceId, promotionType);
+    if (!mapping.configured) {
+      return {
+        mode: "UNCONFIGURED", templateId: null, templateVersionId: null,
+        versionNo: null, schemaVersion: null, contentHash: null, definition: null,
+      };
+    }
+    if (mapping.mode === "NONE") {
+      return {
+        mode: "NONE", templateId: null, templateVersionId: null,
+        versionNo: null, schemaVersion: null, contentHash: null, definition: null,
+      };
+    }
+    templateVersionId = mapping.templateVersionId;
+  } else {
+    templateVersionId = choice.templateVersionId;
+  }
+
+  const version = await db.query<{
+    templateId: string;
+    versionId: string;
+    versionNo: number;
+    schemaVersion: number;
+    definition: unknown;
+    contentHash: string;
+  }>(
+    `SELECT t.id AS "templateId", v.id AS "versionId", v.version_no AS "versionNo",
+            v.schema_version AS "schemaVersion", v.definition, v.content_hash AS "contentHash"
+       FROM questionnaire_template_versions v
+       JOIN questionnaire_templates t ON t.id = v.template_id
+      WHERE v.id = $1 AND v.status = 'PUBLISHED'
+        AND (t.scope = 'AGENCY' OR (t.scope = 'WORKSPACE' AND t.workspace_id = $2))
+      FOR SHARE OF t, v`,
+    [templateVersionId, workspaceId],
+  );
+  const row = version.rows[0];
+  if (!row) throw new WorkspaceAccessError("Published questionnaire version not found");
+  const definition = questionnaireDefinitionSchema.parse(row.definition);
+  const contentHash = questionnaireContentHash(definition);
+  if (contentHash !== row.contentHash) {
+    throw new Error("Published questionnaire content hash does not match its definition");
+  }
+  return {
+    mode: "TEMPLATE", templateId: row.templateId, templateVersionId: row.versionId,
+    versionNo: row.versionNo, schemaVersion: row.schemaVersion,
+    contentHash: row.contentHash, definition,
+  };
+}
 
 export async function listWorkspaces(
   db: Queryable,
@@ -159,7 +248,16 @@ export async function getPromotion(
             r.product_name AS "productName", r.promotion_type AS type,
             r.start_date::text AS "startDate", r.end_date::text AS "endDate",
             r.created_at AS "createdAt", r.panel_revision_id AS "panelRevisionId",
-            source.panel_name AS "panelName", source.revision_no AS "panelRevisionNo"
+            source.panel_name AS "panelName", source.revision_no AS "panelRevisionNo",
+            r.questionnaire_mode AS "questionnaireMode",
+            r.questionnaire_template_id AS "questionnaireTemplateId",
+            template.template_key AS "questionnaireTemplateKey",
+            template.name AS "questionnaireTemplateName",
+            r.questionnaire_template_version_id AS "questionnaireVersionId",
+            version.version_no AS "questionnaireVersionNo",
+            r.questionnaire_schema_version AS "questionnaireSchemaVersion",
+            r.questionnaire_content_hash AS "questionnaireContentHash",
+            r.questionnaire_snapshot AS "questionnaireSnapshot"
        FROM promotions p
        JOIN memberships m
          ON m.workspace_id = p.workspace_id AND m.user_id = $1
@@ -171,6 +269,11 @@ export async function getPromotion(
            ON source.id = r.panel_revision_id
           AND source.panel_id = r.panel_id
           AND source.workspace_id = r.workspace_id
+         LEFT JOIN questionnaire_templates template
+           ON template.id = r.questionnaire_template_id
+         LEFT JOIN questionnaire_template_versions version
+           ON version.id = r.questionnaire_template_version_id
+          AND version.template_id = r.questionnaire_template_id
       WHERE p.id = $2`,
     [userId, promotionId],
   );
@@ -202,6 +305,10 @@ export async function createPromotion(
     if (workspace.role === "reader") {
       throw new WorkspaceAccessError("Workspace access denied");
     }
+
+    const questionnaire = await resolveQuestionnaire(
+      client, userId, workspace.id, input.type, input.questionnaire,
+    );
 
     let panel: PanelRevisionSource | null = null;
     let storeSnapshot: Omit<PromotionStoreSnapshot, "promotionId" | "promotionRevisionId">[] = [];
@@ -273,6 +380,13 @@ export async function createPromotion(
         revisionNo: panel.revisionNo,
       } : null,
       stores: snapshotStores,
+      questionnaire: {
+        mode: questionnaire.mode,
+        templateId: questionnaire.templateId,
+        templateVersionId: questionnaire.templateVersionId,
+        schemaVersion: questionnaire.schemaVersion,
+        contentHash: questionnaire.contentHash,
+      },
     };
     const snapshotJson = JSON.stringify(snapshot);
     const contentHash = createHash("sha256").update(snapshotJson).digest("hex");
@@ -280,15 +394,21 @@ export async function createPromotion(
       `INSERT INTO promotion_revisions
         (id, promotion_id, workspace_id, revision_no, title, product_name,
          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
-         panel_id, panel_revision_id, store_snapshot_sealed)
-       VALUES ($1, $2, $3, 1, $4, $5, $6, $7::date, $8::date, $9::jsonb, $10, $11, $12, $13, false)
+         panel_id, panel_revision_id, store_snapshot_sealed, questionnaire_mode,
+         questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
+         questionnaire_schema_version, questionnaire_content_hash)
+       VALUES ($1, $2, $3, 1, $4, $5, $6, $7::date, $8::date, $9::jsonb, $10, $11,
+               $12, $13, false, $14, $15, $16, $17::jsonb, $18, $19)
       RETURNING id AS "revisionId", revision_no AS "revisionNo", title,
                  product_name AS "productName", promotion_type AS type,
                  start_date::text AS "startDate", end_date::text AS "endDate",
                  created_at AS "createdAt"`,
       [revisionId, promotionId, workspace.id, input.title, input.productName, input.type,
         input.startDate, input.endDate, snapshotJson, contentHash, userId,
-        panel?.panelId ?? null, panel?.panelRevisionId ?? null],
+        panel?.panelId ?? null, panel?.panelRevisionId ?? null, questionnaire.mode,
+        questionnaire.templateId, questionnaire.templateVersionId,
+        questionnaire.definition ? JSON.stringify(questionnaire.definition) : null,
+        questionnaire.schemaVersion, questionnaire.contentHash],
     );
     const revision = revisionResult.rows[0];
     if (panel && storeSnapshot.length) {

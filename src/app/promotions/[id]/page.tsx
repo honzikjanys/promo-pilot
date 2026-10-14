@@ -57,6 +57,42 @@ export default async function PromotionDetailPage({
             </ul>
           ) : <p className="muted">Tato revize nemá přiřazené prodejny.</p>}
         </section>
+        <section className="questionnaire-snapshot" aria-labelledby="questionnaire-heading">
+          <div className="section-heading">
+            <p className="eyebrow">DOTAZNÍK REVIZE</p>
+            <h2 id="questionnaire-heading">
+              {promotion.questionnaireMode === "TEMPLATE"
+                ? `${promotion.questionnaireTemplateName} · verze ${promotion.questionnaireVersionNo}`
+                : promotion.questionnaireMode === "NONE" ? "Bez dotazníku" : "Nenakonfigurováno"}
+            </h2>
+            {promotion.questionnaireMode === "TEMPLATE" && promotion.questionnaireTemplateKey && (
+              <p className="questionnaire-template-key">{promotion.questionnaireTemplateKey}</p>
+            )}
+          </div>
+          {promotion.questionnaireMode === "UNCONFIGURED" ? (
+            <p className="questionnaire-warning" role="status">
+              Pro tento typ nebyl při vytvoření nastaven výchozí dotazník. Tento stav není potvrzením, že se akce provádí bez dotazníku.
+            </p>
+          ) : promotion.questionnaireMode === "NONE" ? (
+            <p className="muted">Pro tuto revizi bylo výslovně zvoleno provedení bez dotazníku.</p>
+          ) : promotion.questionnaireSnapshot ? (
+            <div className="questionnaire-definition">
+              <h3>{promotion.questionnaireSnapshot.title}</h3>
+              {promotion.questionnaireSnapshot.description && <p>{promotion.questionnaireSnapshot.description}</p>}
+              <ol className="questionnaire-question-list">
+                {promotion.questionnaireSnapshot.questions.map((question) => (
+                  <li key={question.id}>
+                    <span>{question.label}</span>
+                    <span className="questionnaire-question-meta">
+                      {question.type}{question.required ? " · povinné" : " · nepovinné"}
+                    </span>
+                    {question.helpText && <small>{question.helpText}</small>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+        </section>
         <p className="muted detail-note">Uložený koncept tvoří neměnný snímek revize. Změny budou v další etapě vytvářet novou revizi.</p>
       </section>
     </main>

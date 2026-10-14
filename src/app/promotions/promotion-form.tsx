@@ -3,10 +3,17 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { selectPromotionPanelRevision } from "@/lib/promotion-form-state";
+import type { PromotionInput } from "@/lib/promotion-service";
+import type {
+  EffectiveQuestionnaireMapping,
+  PublishedQuestionnaireOption,
+} from "@/lib/questionnaire-service";
 
 interface Props {
   workspaceId: string;
   storePanels: PromotionFormPanel[];
+  questionnaireOptions: PublishedQuestionnaireOption[];
+  questionnaireMappings: EffectiveQuestionnaireMapping[];
 }
 
 export interface PromotionFormPanel {
@@ -21,18 +28,43 @@ export interface PromotionFormPanel {
   }[];
 }
 
-export function PromotionForm({ workspaceId, storePanels }: Props) {
+export function PromotionForm({
+  workspaceId,
+  storePanels,
+  questionnaireOptions,
+  questionnaireMappings,
+}: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [promotionType, setPromotionType] = useState<PromotionInput["type"]>("CDU");
+  const [questionnaireChoice, setQuestionnaireChoice] = useState("AUTO");
   const [panelSelection, setPanelSelection] = useState({
     panelRevisionId: "",
     acknowledgeUnserviceable: false,
   });
   const { panelRevisionId, acknowledgeUnserviceable } = panelSelection;
   const selectedPanel = storePanels.find((panel) => panel.revisionId === panelRevisionId);
+  const effectiveMapping = questionnaireMappings.find((mapping) => mapping.promotionType === promotionType);
+  const selectedQuestionnaire = questionnaireChoice.startsWith("TEMPLATE:")
+    ? questionnaireOptions.find((option) => option.versionId === questionnaireChoice.slice("TEMPLATE:".length))
+    : undefined;
+  const effectiveDefaultLabel = !effectiveMapping?.configured
+    ? "není nastavený"
+    : effectiveMapping.mode === "NONE"
+      ? "bez dotazníku"
+      : `${effectiveMapping.templateName} · verze ${effectiveMapping.versionNo}`;
+  const effectiveDefaultSource = effectiveMapping?.source === "WORKSPACE"
+    ? "přednostní klientský override"
+    : effectiveMapping?.source === "AGENCY" ? "globální nastavení agentury" : null;
   const unserviceableCount = selectedPanel?.members.filter((member) => !member.isServiceable).length ?? 0;
   const serviceableCount = (selectedPanel?.members.length ?? 0) - unserviceableCount;
+
+  function questionnaireSubmission() {
+    if (questionnaireChoice === "AUTO") return { mode: "AUTO" };
+    if (questionnaireChoice === "NONE") return { mode: "NONE" };
+    return { mode: "TEMPLATE", templateVersionId: questionnaireChoice.slice("TEMPLATE:".length) };
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -53,6 +85,7 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
           endDate: formData.get("endDate"),
           panelRevisionId: formData.get("panelRevisionId") || undefined,
           acknowledgeUnserviceable,
+          questionnaire: questionnaireSubmission(),
         }),
       });
       const result = await response.json();
@@ -78,7 +111,11 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
           <input name="productName" maxLength={300} required />
         </label>
         <label>Typ akce
-          <select name="type" defaultValue="CDU">
+          <select
+            name="type"
+            value={promotionType}
+            onChange={(event) => setPromotionType(event.currentTarget.value as PromotionInput["type"])}
+          >
             <option value="CDU">CDU</option>
             <option value="Letakova akce">Letáková akce</option>
             <option value="Ukol">Úkol</option>
@@ -86,6 +123,35 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
             <option value="Ticha promocni akce">Tichá promoční akce</option>
           </select>
         </label>
+        <label className="form-wide">Dotazník
+          <select value={questionnaireChoice} onChange={(event) => setQuestionnaireChoice(event.currentTarget.value)}>
+            <option value="AUTO">Použít výchozí</option>
+            <option value="NONE">Bez dotazníku</option>
+            {questionnaireOptions.map((option) => (
+              <option key={option.versionId} value={`TEMPLATE:${option.versionId}`}>
+                {option.templateName} · v{option.versionNo} ({option.templateScope === "AGENCY" ? "agentura" : "klient"})
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="form-wide questionnaire-choice-summary" aria-live="polite">
+          <p>
+            Efektivní výchozí volba pro typ {promotionType}: {effectiveDefaultLabel}
+            {effectiveDefaultSource && ` (${effectiveDefaultSource})`}.
+          </p>
+          {questionnaireChoice === "AUTO" && !effectiveMapping?.configured && (
+            <p className="questionnaire-warning" role="status">
+              Akce zůstane jako nenakonfigurovaná; nejde o volbu „bez dotazníku“.
+              {promotionType === "Ticha promocni akce" && " Tichá promoce nemá bez konfigurace automaticky žádný předpokládaný význam."}
+            </p>
+          )}
+          {questionnaireChoice === "NONE" && <p>Pro tuto akci je zvoleno bez dotazníku.</p>}
+          {questionnaireChoice.startsWith("TEMPLATE:") && (selectedQuestionnaire ? (
+            <p>Ruční výběr: {selectedQuestionnaire.templateName} · verze {selectedQuestionnaire.versionNo} · {selectedQuestionnaire.definition.questions.length} otázek.</p>
+          ) : (
+            <p className="questionnaire-warning" role="status">Vybraná verze již není dostupná. Zvolte jiný dotazník nebo výchozí nastavení.</p>
+          ))}
+        </div>
         <label>Datum od<input name="startDate" type="date" required /></label>
         <label>Datum do<input name="endDate" type="date" required /></label>
         <label className="form-wide">Panel prodejen

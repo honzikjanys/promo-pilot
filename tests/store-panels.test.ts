@@ -91,7 +91,7 @@ afterEach(async () => {
 });
 
 describe("tenant-scoped immutable store panels", () => {
-  it("runs migrations 001 through 006 once and records each exactly once", async () => {
+  it("runs migrations 001 through 007 once and records each exactly once", async () => {
     await applyMigrations(db, migrationDirectory);
     const records = await engine.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
     expect(records.rows.map((record) => record.name)).toEqual([
@@ -101,6 +101,7 @@ describe("tenant-scoped immutable store panels", () => {
       "004_store_panel_sealing_upgrade.sql",
       "005_promotion_store_snapshots.sql",
       "006_questionnaires.sql",
+      "007_promotion_questionnaire_snapshots.sql",
     ]);
     await expect(engine.query("SELECT id FROM store_panels")).resolves.toBeDefined();
   });

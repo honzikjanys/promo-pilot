@@ -215,6 +215,18 @@ export interface EffectiveQuestionnaireMapping {
   versionNo: number | null;
 }
 
+export interface PublishedQuestionnaireOption {
+  templateId: string;
+  templateKey: string;
+  templateName: string;
+  templateScope: "AGENCY" | "WORKSPACE";
+  versionId: string;
+  versionNo: number;
+  schemaVersion: number;
+  contentHash: string;
+  definition: QuestionnaireDefinition;
+}
+
 async function requireMembership(
   db: Queryable,
   userId: string,
@@ -287,6 +299,30 @@ export async function listQuestionnaires(
     [workspaceId],
   );
   return result.rows;
+}
+
+export async function listPublishedQuestionnaireOptions(
+  db: Queryable,
+  userId: string,
+  workspaceId: string,
+): Promise<PublishedQuestionnaireOption[]> {
+  await requireMembership(db, userId, workspaceId);
+  const result = await db.query<PublishedQuestionnaireOption>(
+    `SELECT t.id AS "templateId", t.template_key AS "templateKey", t.name AS "templateName",
+            t.scope AS "templateScope", v.id AS "versionId", v.version_no AS "versionNo",
+            v.schema_version AS "schemaVersion", v.content_hash AS "contentHash",
+            v.definition
+       FROM questionnaire_templates t
+       JOIN questionnaire_template_versions v ON v.template_id = t.id
+      WHERE v.status = 'PUBLISHED'
+        AND (t.scope = 'AGENCY' OR t.workspace_id = $1)
+      ORDER BY t.scope, t.name, v.version_no DESC, v.id`,
+    [workspaceId],
+  );
+  return result.rows.map((option) => ({
+    ...option,
+    definition: questionnaireDefinitionSchema.parse(option.definition),
+  }));
 }
 
 export async function createQuestionnaire(

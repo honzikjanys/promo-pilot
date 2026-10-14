@@ -6,6 +6,11 @@ import { SignOutButton } from "@/app/sign-out-button";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
 import { listPromotions, listWorkspaces } from "@/lib/promotion-service";
+import {
+  getEffectiveQuestionnaireMapping,
+  listPublishedQuestionnaireOptions,
+  promotionTypes,
+} from "@/lib/questionnaire-service";
 import { listStorePanels } from "@/lib/store-panel-service";
 
 export default async function HomePage({
@@ -22,6 +27,13 @@ export default async function HomePage({
     ? await listPromotions(database, session.user.id, workspace.id)
     : [];
   const storePanels: PromotionFormPanel[] = [];
+  const questionnaireOptions = workspace
+    ? await listPublishedQuestionnaireOptions(database, session.user.id, workspace.id)
+    : [];
+  const questionnaireMappings = workspace
+    ? await Promise.all(promotionTypes.map((type) =>
+      getEffectiveQuestionnaireMapping(database, session.user.id, workspace.id, type)))
+    : [];
   if (workspace) {
     let page = 1;
     while (true) {
@@ -92,7 +104,12 @@ export default async function HomePage({
             ) : (
               <section className="create-section">
                 <div className="section-heading"><p className="eyebrow">NOVÁ AKCE</p><h2>Vytvořit koncept</h2></div>
-                <PromotionForm workspaceId={workspace.id} storePanels={storePanels} />
+                <PromotionForm
+                  workspaceId={workspace.id}
+                  storePanels={storePanels}
+                  questionnaireOptions={questionnaireOptions}
+                  questionnaireMappings={questionnaireMappings}
+                />
               </section>
             )}
           </>
