@@ -33,11 +33,11 @@
 ## Akceptační stav
 - AC01 částečně ověřeno jen pro workspace/promotion scoped query a cross-workspace FK. `tests/tenant-promotions.test.ts`: 5/5; souborové/download/export/import/comment cesty zatím nejsou.
 - AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
-- AC24 ověřeno izolovaným syntetickým smoke: first setup a repair v dočasných `.env`, migrace 001, dvou-tenant seed, custom-format backup a restore do nové DB se 7 tabulkami; samostatný Next.js server ověřil credentials login/session, jeden scoped workspace, promo akci a anonymní API 401. Testovací projekty/volume/dumpy i kopie aplikace odstraněny; původní PostgreSQL zůstal healthy a nezměněn. Nejde o produkční data ani čistou instalaci na zařízení uživatele.
+- AC24 částečně ověřeno izolovaným syntetickým smoke: first setup/repair skriptu v dočasných `.env`, migrace 001, dvou-tenant seed, custom-format backup a restore do nové DB se 7 tabulkami; samostatný Next.js server ověřil login stránku, credentials provider, CSRF callback (200), session, jeden membership-scoped workspace, promo akci a anonymní API 401. První HTTP harness neměl předaný `NEXTAUTH_SECRET`, vrátil 401 a byl uklizen; opravený harness nastavil secrets v témže procesu a prošel. Testovací projekty/volume/dumpy i kopie aplikace odstraněny; původní PostgreSQL zůstal healthy a nezměněn. Čistý `npm install` ani kompletní onboarding na novém stroji ověřeny nebyly.
 - Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.
 - Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint`, `npm run build` a `git diff --check` prošly po seed změnách.
 - PowerShell `tests/db-local.test.ps1` prošel: endpoint guard, failed-copy cleanup, validace před atomickým backup rename, cleanup při chybě validace a izolovaný restore target. AST parser, `docker compose config --quiet` a `git check-ignore backups/` také prošly.
-- Izolovaný end-to-end DB + HTTP smoke a dočasný first-setup/repair smoke prošly na syntetických datech; pouze produkční/cílové prostředí kompatibilita zůstává mimo tento důkaz.
+- Izolovaný end-to-end DB + HTTP smoke a dočasný first-setup/repair smoke prošly na syntetických datech. Smoke nepokrývá čistou instalaci závislostí ani celý onboarding postup.
 
 ## Další kroky
 - DEVOPS připravil Windows runbook a backup/restore helper v `README-SETUP.md` a `scripts/db-local.ps1`; syntaxe helperu, Compose config a ignore pravidlo jsou ověřené. Izolovaný smoke test uvedený výše nezasáhl původní volume.
