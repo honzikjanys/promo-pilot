@@ -46,6 +46,11 @@ export const promotionRevisionInputSchema = z.object({
   path: ["endDate"],
 });
 
+export const promotionRevisionListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().refine(Number.isSafeInteger).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+}).strict();
+
 export type PromotionInput = z.infer<typeof promotionInputSchema>;
 export type PromotionRevisionInput = z.infer<typeof promotionRevisionInputSchema>;
 
@@ -103,6 +108,39 @@ export interface PromotionDetail extends PromotionSummary {
   questionnaireSnapshot: QuestionnaireDefinition | null;
 }
 
+export interface PromotionRevisionHistoryEntry {
+  id: string;
+  revisionNo: number;
+  title: string;
+  productName: string;
+  type: string;
+  startDate: string;
+  endDate: string;
+  createdAt: Date;
+  panelName: string | null;
+  panelRevisionNo: number | null;
+  questionnaireMode: "UNCONFIGURED" | "NONE" | "TEMPLATE";
+  questionnaireTemplateName: string | null;
+  questionnaireVersionNo: number | null;
+  diff: {
+    changes: { field: string; label: string; before: string; after: string }[];
+    stores: {
+      addedCount: number;
+      removedCount: number;
+      added: { chainCode: string; storeCode: string }[];
+      removed: { chainCode: string; storeCode: string }[];
+    };
+  } | null;
+}
+
+export interface PromotionRevisionHistoryPage {
+  revisions: PromotionRevisionHistoryEntry[];
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+}
+
 interface ResolvedQuestionnaire {
   mode: "UNCONFIGURED" | "NONE" | "TEMPLATE";
   templateId: string | null;
@@ -124,7 +162,16 @@ interface PanelRevisionSource {
 export class WorkspaceAccessError extends Error {}
 export class PromotionForbiddenError extends Error {}
 export class PromotionNotFoundError extends Error {}
-export class PromotionConflictError extends Error {}
+export class PromotionConflictError extends Error {
+  constructor(
+    message: string,
+    readonly currentRevisionId: string,
+    readonly currentRevisionNo: number,
+  ) {
+    super(message);
+    this.name = "PromotionConflictError";
+  }
+}
 
 export class PromotionValidationError extends Error {}
 
@@ -314,6 +361,241 @@ export async function getPromotion(
     return { ...promotion, storeSnapshot: stores.rows };
 }
 
+export async function listPromotionRevisions(
+  db: Queryable,
+  userId: string,
+  promotionId: string,
+  paging: z.infer<typeof promotionRevisionListQuerySchema>,
+): Promise<PromotionRevisionHistoryPage | null> {
+  const authorized = await db.query<{ workspaceId: string }>(
+    `SELECT p.workspace_id AS "workspaceId"
+       FROM promotions p
+       JOIN memberships m ON m.workspace_id = p.workspace_id AND m.user_id = $1
+      WHERE p.id = $2`,
+    [userId, promotionId],
+  );
+  const workspaceId = authorized.rows[0]?.workspaceId;
+  if (!workspaceId) return null;
+
+  const countResult = await db.query<{ total: number }>(
+    `SELECT count(*)::integer AS total
+       FROM promotion_revisions
+      WHERE promotion_id = $1 AND workspace_id = $2`,
+    [promotionId, workspaceId],
+  );
+  const total = countResult.rows[0]?.total ?? 0;
+  const revisionsResult = await db.query<RevisionHistoryRow>(
+    `SELECT r.id, r.revision_no AS "revisionNo", r.title,
+            r.product_name AS "productName", r.promotion_type AS type,
+            r.start_date::text AS "startDate", r.end_date::text AS "endDate",
+            r.created_at AS "createdAt", r.panel_revision_id AS "panelRevisionId",
+            panel.panel_name AS "panelName", panel.revision_no AS "panelRevisionNo",
+            r.questionnaire_mode AS "questionnaireMode",
+            r.questionnaire_template_version_id AS "questionnaireVersionId",
+            template.name AS "questionnaireTemplateName",
+            version.version_no AS "questionnaireVersionNo",
+            r.questionnaire_content_hash AS "questionnaireContentHash",
+            previous.id AS "previousRevisionId", previous.title AS "previousTitle",
+            previous.product_name AS "previousProductName", previous.promotion_type AS "previousType",
+            previous.start_date::text AS "previousStartDate", previous.end_date::text AS "previousEndDate",
+            previous.panel_revision_id AS "previousPanelRevisionId",
+            previous_panel.panel_name AS "previousPanelName",
+            previous_panel.revision_no AS "previousPanelRevisionNo",
+            previous.questionnaire_mode AS "previousQuestionnaireMode",
+            previous.questionnaire_template_version_id AS "previousQuestionnaireVersionId",
+            previous_template.name AS "previousQuestionnaireTemplateName",
+            previous_version.version_no AS "previousQuestionnaireVersionNo",
+            previous.questionnaire_content_hash AS "previousQuestionnaireContentHash"
+       FROM promotion_revisions r
+       LEFT JOIN promotion_revisions previous
+         ON previous.promotion_id = r.promotion_id
+        AND previous.workspace_id = r.workspace_id
+        AND previous.revision_no = r.revision_no - 1
+       LEFT JOIN store_panel_revisions panel
+         ON panel.id = r.panel_revision_id AND panel.workspace_id = r.workspace_id
+       LEFT JOIN store_panel_revisions previous_panel
+         ON previous_panel.id = previous.panel_revision_id
+        AND previous_panel.workspace_id = previous.workspace_id
+       LEFT JOIN questionnaire_templates template ON template.id = r.questionnaire_template_id
+       LEFT JOIN questionnaire_template_versions version
+         ON version.id = r.questionnaire_template_version_id
+        AND version.template_id = r.questionnaire_template_id
+       LEFT JOIN questionnaire_templates previous_template
+         ON previous_template.id = previous.questionnaire_template_id
+       LEFT JOIN questionnaire_template_versions previous_version
+         ON previous_version.id = previous.questionnaire_template_version_id
+        AND previous_version.template_id = previous.questionnaire_template_id
+      WHERE r.promotion_id = $1 AND r.workspace_id = $2
+      ORDER BY r.revision_no DESC
+      LIMIT $3 OFFSET $4`,
+    [promotionId, workspaceId, paging.pageSize, (paging.page - 1) * paging.pageSize],
+  );
+  const rows = revisionsResult.rows;
+  const storeDiffs = new Map<string, {
+    addedCount: number;
+    removedCount: number;
+    added: { chainCode: string; storeCode: string }[];
+    removed: { chainCode: string; storeCode: string }[];
+  }>();
+  const rowsWithPrevious = rows.filter((row) => row.previousRevisionId !== null);
+  if (rowsWithPrevious.length) {
+    const storeDiffResult = await db.query<StoreDiffRow>(
+      `WITH pairs AS (
+         SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS pair(revision_id, previous_revision_id)
+       ), changes AS (
+         SELECT pair.revision_id, 'added' AS change_type, current.chain_code, current.store_code, current.store_id
+           FROM pairs pair
+           JOIN promotion_revision_stores current ON current.promotion_revision_id = pair.revision_id
+           LEFT JOIN promotion_revision_stores previous
+             ON previous.promotion_revision_id = pair.previous_revision_id
+            AND previous.store_id = current.store_id
+          WHERE previous.store_id IS NULL
+         UNION ALL
+         SELECT pair.revision_id, 'removed' AS change_type, previous.chain_code, previous.store_code, previous.store_id
+           FROM pairs pair
+           JOIN promotion_revision_stores previous ON previous.promotion_revision_id = pair.previous_revision_id
+           LEFT JOIN promotion_revision_stores current
+             ON current.promotion_revision_id = pair.revision_id
+            AND current.store_id = previous.store_id
+          WHERE current.store_id IS NULL
+       ), ranked AS (
+         SELECT *, row_number() OVER (
+           PARTITION BY revision_id, change_type ORDER BY chain_code, store_code, store_id
+         ) AS sample_no
+           FROM changes
+       )
+       SELECT revision_id AS "revisionId", change_type AS "changeType",
+              count(*)::integer AS count,
+              coalesce(json_agg(json_build_object('chainCode', chain_code, 'storeCode', store_code)
+                ORDER BY chain_code, store_code) FILTER (WHERE sample_no <= 10), '[]'::json) AS stores
+         FROM ranked
+        GROUP BY revision_id, change_type`,
+      [rowsWithPrevious.map((row) => row.id), rowsWithPrevious.map((row) => row.previousRevisionId)],
+    );
+    for (const item of storeDiffResult.rows) {
+      const diff = storeDiffs.get(item.revisionId) ?? {
+        addedCount: 0, removedCount: 0, added: [], removed: [],
+      };
+      if (item.changeType === "added") {
+        diff.addedCount = item.count;
+        diff.added = item.stores;
+      } else {
+        diff.removedCount = item.count;
+        diff.removed = item.stores;
+      }
+      storeDiffs.set(item.revisionId, diff);
+    }
+  }
+
+  const revisions = rows.map((row): PromotionRevisionHistoryEntry => {
+    if (!row.previousRevisionId) {
+      return {
+        id: row.id,
+        revisionNo: row.revisionNo,
+        title: row.title,
+        productName: row.productName,
+        type: row.type,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        createdAt: row.createdAt,
+        panelName: row.panelName,
+        panelRevisionNo: row.panelRevisionNo,
+        questionnaireMode: row.questionnaireMode,
+        questionnaireTemplateName: row.questionnaireTemplateName,
+        questionnaireVersionNo: row.questionnaireVersionNo,
+        diff: null,
+      };
+    }
+    const changes: NonNullable<PromotionRevisionHistoryEntry["diff"]>["changes"] = [];
+    const addChange = (field: string, label: string, before: string, after: string) => {
+      if (before !== after) changes.push({ field, label, before, after });
+    };
+    addChange("title", "Název", row.previousTitle!, row.title);
+    addChange("productName", "Produkt / skupina", row.previousProductName!, row.productName);
+    addChange("type", "Typ", row.previousType!, row.type);
+    addChange("startDate", "Datum od", row.previousStartDate!, row.startDate);
+    addChange("endDate", "Datum do", row.previousEndDate!, row.endDate);
+    if (row.previousPanelRevisionId !== row.panelRevisionId) {
+      addChange("panel", "Panel", panelDescription(row.previousPanelName, row.previousPanelRevisionNo),
+        panelDescription(row.panelName, row.panelRevisionNo));
+    }
+    if (row.previousQuestionnaireMode !== row.questionnaireMode
+      || row.previousQuestionnaireVersionId !== row.questionnaireVersionId
+      || row.previousQuestionnaireContentHash !== row.questionnaireContentHash) {
+      addChange("questionnaire", "Dotazník", questionnaireDescription(
+        row.previousQuestionnaireMode, row.previousQuestionnaireTemplateName, row.previousQuestionnaireVersionNo,
+      ), questionnaireDescription(row.questionnaireMode, row.questionnaireTemplateName, row.questionnaireVersionNo));
+    }
+    return {
+      id: row.id,
+      revisionNo: row.revisionNo,
+      title: row.title,
+      productName: row.productName,
+      type: row.type,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      createdAt: row.createdAt,
+      panelName: row.panelName,
+      panelRevisionNo: row.panelRevisionNo,
+      questionnaireMode: row.questionnaireMode,
+      questionnaireTemplateName: row.questionnaireTemplateName,
+      questionnaireVersionNo: row.questionnaireVersionNo,
+      diff: {
+        changes,
+        stores: storeDiffs.get(row.id) ?? { addedCount: 0, removedCount: 0, added: [], removed: [] },
+      },
+    };
+  });
+  return {
+    revisions,
+    page: paging.page,
+    pageSize: paging.pageSize,
+    total,
+    hasMore: paging.page * paging.pageSize < total,
+  };
+}
+
+function panelDescription(name: string | null, revisionNo: number | null): string {
+  return name && revisionNo !== null ? `${name} · revize ${revisionNo}` : "Bez panelu";
+}
+
+function questionnaireDescription(
+  mode: "UNCONFIGURED" | "NONE" | "TEMPLATE" | null,
+  templateName: string | null,
+  versionNo: number | null,
+): string {
+  if (mode === "NONE") return "Bez dotazníku";
+  if (mode === "UNCONFIGURED" || mode === null) return "Nenakonfigurováno";
+  return `${templateName ?? "Dotazník"}${versionNo === null ? "" : ` · verze ${versionNo}`}`;
+}
+
+interface RevisionHistoryRow extends PromotionRevisionHistoryEntry {
+  panelRevisionId: string | null;
+  questionnaireVersionId: string | null;
+  questionnaireContentHash: string | null;
+  previousRevisionId: string | null;
+  previousTitle: string | null;
+  previousProductName: string | null;
+  previousType: string | null;
+  previousStartDate: string | null;
+  previousEndDate: string | null;
+  previousPanelRevisionId: string | null;
+  previousPanelName: string | null;
+  previousPanelRevisionNo: number | null;
+  previousQuestionnaireMode: "UNCONFIGURED" | "NONE" | "TEMPLATE" | null;
+  previousQuestionnaireVersionId: string | null;
+  previousQuestionnaireTemplateName: string | null;
+  previousQuestionnaireVersionNo: number | null;
+  previousQuestionnaireContentHash: string | null;
+}
+
+interface StoreDiffRow {
+  revisionId: string;
+  changeType: "added" | "removed";
+  count: number;
+  stores: { chainCode: string; storeCode: string }[];
+}
+
   export async function appendPromotionDraftRevision(
     db: Database,
     userId: string,
@@ -372,7 +654,9 @@ export async function getPromotion(
         throw new PromotionValidationError("Očekávaná revize je povinná.");
       }
       if (current.revisionNo !== input.expectedVersion) {
-        throw new PromotionConflictError("Promotion was updated by another user");
+        throw new PromotionConflictError(
+          "Promotion was updated by another user", current.currentRevisionId, current.revisionNo,
+        );
       }
 
       const panelWasProvided = input.panelRevisionId !== undefined;
@@ -563,7 +847,11 @@ export async function getPromotion(
           WHERE id = $2 AND workspace_id = $3 AND current_revision_id = $4 RETURNING id`,
         [revisionId, promotionId, workspaceId, current.currentRevisionId],
       );
-      if (!updated.rows[0]) throw new PromotionConflictError("Promotion was updated by another user");
+      if (!updated.rows[0]) {
+        throw new PromotionConflictError(
+          "Promotion was updated by another user", current.currentRevisionId, current.revisionNo,
+        );
+      }
       await client.query("COMMIT");
       return {
         ...revisionResult.rows[0],

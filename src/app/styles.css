@@ -151,6 +151,24 @@ input:hover, select:hover { border-color: #829693; }
 .questionnaire-question-list li { padding: 12px 6px; border-bottom: 1px solid var(--line); }
 .questionnaire-question-meta { display: block; margin-top: 4px; }
 .questionnaire-question-list small { display: block; margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.promotion-history { margin-top: 30px; padding-top: 22px; border-top: 1px solid var(--line); }
+.promotion-history .section-heading { margin-bottom: 12px; }
+.promotion-history .section-heading > p:last-child { margin: 7px 0 0; color: var(--muted); font-size: 13px; }
+.promotion-history-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.promotion-history-entry { padding: 17px 10px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.48); }
+.promotion-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.promotion-history-heading h3 { margin: 0; font-size: 15px; }
+.promotion-history-heading p, .promotion-history-summary { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+.history-older-label { color: var(--muted); font-size: 12px; }
+.promotion-history-id { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.promotion-history-changes, .promotion-history-stores ul { margin: 10px 0 0; padding-left: 20px; font-size: 13px; }
+.promotion-history-changes li, .promotion-history-stores li { padding: 3px 0; overflow-wrap: anywhere; }
+.promotion-history-note { margin: 10px 0 0; font-size: 13px; }
+.promotion-history-stores { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 12px; font-size: 13px; }
+.promotion-history-stores small { display: block; margin-top: 5px; color: var(--muted); }
+.promotion-history-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 16px; font-size: 13px; }
+.promotion-history-pagination a { color: var(--blue-deep); text-underline-offset: 3px; }
+.promotion-history-pagination span { color: var(--muted); }
 .detail-note { margin-top: 23px; font-size: 13px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .questionnaire-page .page-heading { align-items: center; }
@@ -314,5 +332,8 @@ input:hover, select:hover { border-color: #829693; }
   .panel-member-list li { align-items: start; flex-direction: column; }
   .promotion-snapshot-list li { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .promotion-snapshot-id { text-align: left; }
+  .promotion-history-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .promotion-history-stores { grid-template-columns: minmax(0, 1fr); }
+  .promotion-history-pagination { flex-wrap: wrap; }
   .login-panel { padding: 28px 22px; }
 }

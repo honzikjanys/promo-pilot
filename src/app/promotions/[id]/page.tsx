@@ -4,15 +4,17 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
-import { getPromotion } from "@/lib/promotion-service";
+import { getPromotion, listPromotionRevisions } from "@/lib/promotion-service";
 import { getEffectiveQuestionnaireMapping, listPublishedQuestionnaireOptions, promotionTypes } from "@/lib/questionnaire-service";
 import { listStorePanels } from "@/lib/store-panel-service";
 import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 
 export default async function PromotionDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ historyPage?: string | string[] }>;
 }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
@@ -20,6 +22,22 @@ export default async function PromotionDetailPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const promotion = await getPromotion(database, session.user.id, id);
   if (!promotion) notFound();
+  const query = await searchParams;
+  const requestedPage = Number(Array.isArray(query.historyPage) ? query.historyPage[0] : query.historyPage);
+  const historyPageNumber = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  let revisionHistory = await listPromotionRevisions(database, session.user.id, id, {
+    page: historyPageNumber,
+    pageSize: 10,
+  });
+  if (!revisionHistory) notFound();
+  const lastHistoryPage = Math.max(1, Math.ceil(revisionHistory.total / revisionHistory.pageSize));
+  if (historyPageNumber > lastHistoryPage) {
+    revisionHistory = await listPromotionRevisions(database, session.user.id, id, {
+      page: lastHistoryPage,
+      pageSize: 10,
+    });
+    if (!revisionHistory) notFound();
+  }
   const storePanels: PromotionFormPanel[] = [];
   const questionnaireOptions = promotion.workspaceRole === "reader"
     ? []
@@ -123,6 +141,84 @@ export default async function PromotionDetailPage({
             </div>
           ) : null}
         </section>
+        <section className="promotion-history" aria-labelledby="promotion-history-heading" id="promotion-history">
+          <div className="section-heading">
+            <p className="eyebrow">NEMĚNNÉ REVIZE</p>
+            <h2 id="promotion-history-heading">Historie konceptu</h2>
+            <p>{revisionHistory.total} {revisionHistory.total === 1 || (revisionHistory.total >= 2 && revisionHistory.total <= 4) ? "revize" : "revizí"}</p>
+          </div>
+          {revisionHistory.revisions.length ? (
+            <ol className="promotion-history-list">
+              {revisionHistory.revisions.map((revision) => (
+                <li key={revision.id} className="promotion-history-entry">
+                  <div className="promotion-history-heading">
+                    <div>
+                      <h3>Revize {revision.revisionNo}</h3>
+                      <p>{new Intl.DateTimeFormat("cs-CZ", { dateStyle: "medium", timeStyle: "short" }).format(revision.createdAt)}</p>
+                    </div>
+                    <span className={revision.id === promotion.revisionId ? "status status-draft" : "history-older-label"}>
+                      {revision.id === promotion.revisionId ? "Aktuální koncept" : "Předchozí revize"}
+                    </span>
+                  </div>
+                  <p className="promotion-history-summary">
+                    <strong>{revision.title}</strong> · {revision.productName} · {revision.type} · {formatHistoryDate(revision.startDate)}–{formatHistoryDate(revision.endDate)}
+                  </p>
+                  <p className="mono promotion-history-id">ID revize: {revision.id}</p>
+                  {revision.diff ? (
+                    <>
+                      {revision.diff.changes.length ? (
+                        <ul className="promotion-history-changes">
+                          {revision.diff.changes.map((change) => (
+                            <li key={change.field}>
+                              <strong>{change.label}:</strong> {formatHistoryChange(change.field, change.before)} → {formatHistoryChange(change.field, change.after)}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : <p className="muted promotion-history-note">Oproti předchozí revizi se údaje nezměnily.</p>}
+                      {(revision.diff.stores.addedCount > 0 || revision.diff.stores.removedCount > 0) && (
+                        <div className="promotion-history-stores">
+                          {revision.diff.stores.addedCount > 0 && (
+                            <div>
+                              <strong>Přidané prodejny: {revision.diff.stores.addedCount}</strong>
+                              <ul>{revision.diff.stores.added.map((store) => (
+                                <li key={`${store.chainCode}-${store.storeCode}`}>{store.chainCode} · {store.storeCode}</li>
+                              ))}</ul>
+                              {revision.diff.stores.addedCount > revision.diff.stores.added.length && (
+                                <small>Zobrazeno {revision.diff.stores.added.length} z {revision.diff.stores.addedCount}.</small>
+                              )}
+                            </div>
+                          )}
+                          {revision.diff.stores.removedCount > 0 && (
+                            <div>
+                              <strong>Odebrané prodejny: {revision.diff.stores.removedCount}</strong>
+                              <ul>{revision.diff.stores.removed.map((store) => (
+                                <li key={`${store.chainCode}-${store.storeCode}`}>{store.chainCode} · {store.storeCode}</li>
+                              ))}</ul>
+                              {revision.diff.stores.removedCount > revision.diff.stores.removed.length && (
+                                <small>Zobrazeno {revision.diff.stores.removed.length} z {revision.diff.stores.removedCount}.</small>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  ) : <p className="muted promotion-history-note">Počáteční revize; předchozí revize není k dispozici.</p>}
+                </li>
+              ))}
+            </ol>
+          ) : <p className="muted">Historie zatím neobsahuje revize.</p>}
+          {lastHistoryPage > 1 && (
+            <nav className="promotion-history-pagination" aria-label="Stránkování historie revizí">
+              {revisionHistory.page > 1
+                ? <Link href={`/promotions/${id}?historyPage=${revisionHistory.page - 1}#promotion-history`}>Novější revize</Link>
+                : <span aria-disabled="true">Novější revize</span>}
+              <span>Stránka {revisionHistory.page} z {lastHistoryPage}</span>
+              {revisionHistory.hasMore
+                ? <Link href={`/promotions/${id}?historyPage=${revisionHistory.page + 1}#promotion-history`}>Starší revize</Link>
+                : <span aria-disabled="true">Starší revize</span>}
+            </nav>
+          )}
+        </section>
         {promotion.workspaceRole === "reader" ? (
           <p className="muted detail-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
         ) : (
@@ -141,4 +237,12 @@ export default async function PromotionDetailPage({
       </section>
     </main>
   );
+}
+
+function formatHistoryDate(value: string): string {
+  return new Intl.DateTimeFormat("cs-CZ").format(new Date(`${value}T12:00:00`));
+}
+
+function formatHistoryChange(field: string, value: string): string {
+  return field === "startDate" || field === "endDate" ? formatHistoryDate(value) : value;
 }

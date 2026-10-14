@@ -72,7 +72,14 @@ export async function PATCH(
     }
     if (error instanceof PromotionValidationError) return apiError(400, "VALIDATION_FAILED", error.message);
     if (error instanceof PromotionConflictError) {
-      return apiError(409, "REVISION_CONFLICT", "Koncept byl mezitím změněn. Načtěte aktuální revizi.");
+      return Response.json({
+        error: {
+          code: "REVISION_CONFLICT",
+          message: "Koncept byl mezitím změněn. Načtěte aktuální revizi.",
+          currentRevisionId: error.currentRevisionId,
+          currentRevisionNo: error.currentRevisionNo,
+        },
+      }, { status: 409 });
     }
     throw error;
   }

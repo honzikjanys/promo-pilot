@@ -8,10 +8,12 @@ import {
   appendPromotionDraftRevision,
   createPromotion,
   getPromotion,
+  listPromotionRevisions,
   PromotionConflictError,
   PromotionForbiddenError,
   PromotionValidationError,
   promotionInputSchema,
+  promotionRevisionListQuerySchema,
   promotionRevisionInputSchema,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
@@ -181,13 +183,98 @@ describe("immutable promotion store snapshots", () => {
     });
     const first = await appendPromotionDraftRevision(db, userA, created.id, input);
     await expect(appendPromotionDraftRevision(db, userA, created.id, input))
-      .rejects.toBeInstanceOf(PromotionConflictError);
+      .rejects.toMatchObject({
+        currentRevisionId: first.revisionId,
+        currentRevisionNo: 2,
+      } satisfies Partial<PromotionConflictError>);
     const current = await getPromotion(db, userA, created.id);
     expect(current?.revisionId).toBe(first.revisionId);
     await expect(engine.query(
       "SELECT count(*)::integer AS count FROM promotion_revisions WHERE promotion_id = $1",
       [created.id],
     )).resolves.toMatchObject({ rows: [{ count: 2 }] });
+  });
+
+  it("returns authorized, paginated history with adjacent revision and store diffs", async () => {
+    expect(promotionRevisionListQuerySchema.safeParse({ page: "0", pageSize: "101" }).success).toBe(false);
+    expect(promotionRevisionListQuerySchema.safeParse({ page: "9007199254740992", pageSize: "10" }).success).toBe(false);
+    const firstPanel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "První panel",
+      storeIds: [storeA1],
+      acknowledgeUnserviceable: false,
+    });
+    const secondPanel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Druhý panel",
+      storeIds: [storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "HISTORY-001", {
+      panelRevisionId: firstPanel.currentRevisionId,
+      questionnaire: { mode: "NONE" },
+    }));
+    const second = await appendPromotionDraftRevision(db, userA, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Změněný název",
+        productName: "Káva 500 g",
+        type: "Letakova akce",
+        startDate: "2026-11-03",
+        endDate: "2026-11-20",
+        panelRevisionId: secondPanel.currentRevisionId,
+        acknowledgeUnserviceable: true,
+        questionnaire: { mode: "AUTO" },
+      }));
+    const third = await appendPromotionDraftRevision(db, userA, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 2,
+        title: "Třetí revize",
+        productName: "Káva 500 g",
+        type: "Letakova akce",
+        startDate: "2026-11-03",
+        endDate: "2026-11-20",
+      }));
+
+    await expect(listPromotionRevisions(db, userB, created.id, { page: 1, pageSize: 10 }))
+      .resolves.toBeNull();
+    const firstPage = await listPromotionRevisions(db, userA, created.id, { page: 1, pageSize: 2 });
+    expect(firstPage).toMatchObject({
+      page: 1,
+      pageSize: 2,
+      total: 3,
+      hasMore: true,
+      revisions: [
+        { id: third.revisionId, revisionNo: 3 },
+        {
+          id: second.revisionId,
+          revisionNo: 2,
+          diff: {
+            changes: expect.arrayContaining([
+              expect.objectContaining({ field: "title" }),
+              expect.objectContaining({ field: "productName" }),
+              expect.objectContaining({ field: "type" }),
+              expect.objectContaining({ field: "startDate" }),
+              expect.objectContaining({ field: "endDate" }),
+              expect.objectContaining({ field: "panel", before: "První panel · revize 1", after: "Druhý panel · revize 1" }),
+              expect.objectContaining({ field: "questionnaire", before: "Bez dotazníku", after: "Nenakonfigurováno" }),
+            ]),
+            stores: {
+              addedCount: 1,
+              removedCount: 1,
+              added: [{ chainCode: "BIL", storeCode: "00456" }],
+              removed: [{ chainCode: "BIL", storeCode: "00123" }],
+            },
+          },
+        },
+      ],
+    });
+    const lastPage = await listPromotionRevisions(db, userA, created.id, { page: 2, pageSize: 2 });
+    expect(lastPage).toMatchObject({
+      page: 2,
+      hasMore: false,
+      revisions: [{ revisionNo: 1, diff: null }],
+    });
   });
 
   it("freezes a newly selected panel revision when the edit explicitly changes the selection", async () => {
