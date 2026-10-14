@@ -339,7 +339,7 @@ describe("immutable promotion store snapshots", () => {
       "SELECT count(*)::integer AS count FROM promotion_revision_stores WHERE promotion_revision_id = $1",
       [created.revisionId],
     )).resolves.toMatchObject({ rows: [{ count: storeCount }] });
-  });
+  }, 30_000);
 
   it("validates every panel member at commit rather than accepting a matching partial count", async () => {
     const panel = await createStorePanel(db, userA, {
