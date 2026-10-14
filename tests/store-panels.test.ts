@@ -6,11 +6,15 @@ import { applyMigrations } from "../scripts/migrate";
 import {
   createStorePanel,
   createStorePanelSchema,
+  listStorePanelRevisions,
   listStorePanels,
   StorePanelAccessError,
   StorePanelConflictError,
   StorePanelForbiddenError,
+  StorePanelNotFoundError,
   StorePanelValidationError,
+  storePanelListQuerySchema,
+  storePanelRevisionQuerySchema,
   updateStorePanel,
 } from "@/lib/store-panel-service";
 
@@ -108,14 +112,78 @@ describe("tenant-scoped immutable store panels", () => {
     });
 
     expect(updated.currentRevision.revisionNo).toBe(2);
-    expect(updated.revisions.map((revision) => revision.revisionNo)).toEqual([2, 1]);
-    expect(updated.revisions[1].members).toMatchObject([{ storeCode: "00123", name: "Prodejna Praha" }]);
+    expect(updated.revisionCount).toBe(2);
+    const historical = await listStorePanelRevisions(db, userA, panel.id, 2, 5);
+    expect(historical.revisions.map((revision) => revision.revisionNo)).toEqual([1]);
+    expect(historical.revisions[0].members).toMatchObject([{ storeCode: "00123", name: "Prodejna Praha" }]);
     expect(updated.currentRevision.members).toMatchObject([
       { storeCode: "00123", name: "Nový název" },
       { storeCode: "00456", isServiceable: false },
     ]);
     await expect(engine.query("UPDATE store_panel_revisions SET panel_name = 'mutated' WHERE id = $1", [panel.currentRevisionId])).rejects.toThrow("immutable");
-    await expect(engine.query("DELETE FROM store_panel_revision_stores WHERE panel_revision_id = $1", [panel.currentRevisionId])).rejects.toThrow("immutable");
+    await expect(engine.query("DELETE FROM store_panel_revisions WHERE id = $1", [panel.currentRevisionId])).rejects.toThrow("immutable");
+    await expect(engine.query("UPDATE store_panel_revisions SET panel_name = 'mutated' WHERE id = $1", [updated.currentRevisionId])).rejects.toThrow("immutable");
+    await expect(engine.query("DELETE FROM store_panel_revisions WHERE id = $1", [updated.currentRevisionId])).rejects.toThrow("immutable");
+    for (const revisionId of [panel.currentRevisionId, updated.currentRevisionId]) {
+      await expect(engine.query(
+        `INSERT INTO store_panel_revision_stores
+           (panel_revision_id, panel_id, workspace_id, store_id, chain_id, store_code,
+            chain_code, store_name, is_serviceable)
+         VALUES ($1, $2, $3, $4, $5, '00456', 'BIL', 'Late member', false)`,
+        [revisionId, panel.id, workspaceA, storeA2, chainA],
+      )).rejects.toThrow("immutable");
+      await expect(engine.query("UPDATE store_panel_revision_stores SET store_name = 'mutated' WHERE panel_revision_id = $1", [revisionId])).rejects.toThrow("immutable");
+      await expect(engine.query("DELETE FROM store_panel_revision_stores WHERE panel_revision_id = $1", [revisionId])).rejects.toThrow("immutable");
+    }
+  });
+
+  it("pages panels in stable order and returns only each current snapshot", async () => {
+    const created = await Promise.all(["Charlie", "Alpha", "Bravo"].map((name) => createStorePanel(db, userA, {
+      workspaceId: workspaceA, name, storeIds: [storeA1], acknowledgeUnserviceable: false,
+    })));
+    await updateStorePanel(db, userA, created[0].id, {
+      expectedRevision: 1, name: "Charlie v2", acknowledgeUnserviceable: false,
+    });
+
+    const firstPage = await listStorePanels(db, userA, workspaceA, { page: 1, pageSize: 2 });
+    const secondPage = await listStorePanels(db, userA, workspaceA, { page: 2, pageSize: 2 });
+    expect(firstPage.panels.map((panel) => panel.name)).toEqual(["Alpha", "Bravo"]);
+    expect(firstPage).toMatchObject({ page: 1, pageSize: 2, hasMore: true });
+    expect(firstPage.panels[0]).not.toHaveProperty("revisions");
+    expect(secondPage.panels.map((panel) => panel.name)).toEqual(["Charlie v2"]);
+    expect(secondPage.panels[0].revisionCount).toBe(2);
+    expect(secondPage.hasMore).toBe(false);
+    expect(storePanelListQuerySchema.safeParse({ page: 1, pageSize: 101 }).success).toBe(false);
+    expect(storePanelListQuerySchema.safeParse({ page: 0, pageSize: 25 }).success).toBe(false);
+    expect(storePanelListQuerySchema.safeParse({ page: 1_000_001, pageSize: 25 }).success).toBe(false);
+  });
+
+  it("pages frozen older revisions and scopes access to workspace membership, including readers", async () => {
+    let panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA, name: "History", storeIds: [storeA1], acknowledgeUnserviceable: false,
+    });
+    for (let revisionNo = 2; revisionNo <= 7; revisionNo += 1) {
+      panel = await updateStorePanel(db, userA, panel.id, {
+        expectedRevision: revisionNo - 1,
+        name: `History ${revisionNo}`,
+        acknowledgeUnserviceable: false,
+      });
+    }
+    await engine.query("UPDATE stores SET name = 'Changed store' WHERE id = $1", [storeA1]);
+
+    const firstPage = await listStorePanelRevisions(db, reader, panel.id, 7, 2);
+    const secondPage = await listStorePanelRevisions(db, reader, panel.id, 5, 2);
+    expect(firstPage.revisions.map((revision) => revision.revisionNo)).toEqual([6, 5]);
+    expect(firstPage.revisions[0].members[0].name).toBe("Prodejna Praha");
+    expect(firstPage.hasMore).toBe(true);
+    expect(secondPage.revisions.map((revision) => revision.revisionNo)).toEqual([4, 3]);
+    expect(secondPage.hasMore).toBe(true);
+    await expect(listStorePanelRevisions(db, userB, panel.id, 7, 2)).rejects.toBeInstanceOf(StorePanelAccessError);
+    await expect(listStorePanelRevisions(db, userA, "00000000-0000-4000-8000-000000000001", 7, 2))
+      .rejects.toBeInstanceOf(StorePanelNotFoundError);
+    expect(storePanelRevisionQuerySchema.safeParse({ beforeRevision: 7, limit: 21 }).success).toBe(false);
+    expect(storePanelRevisionQuerySchema.safeParse({ beforeRevision: 0, limit: 5 }).success).toBe(false);
+    expect(storePanelRevisionQuerySchema.safeParse({ beforeRevision: 2_147_483_648, limit: 5 }).success).toBe(false);
   });
 
   it("rejects cross-tenant store/revision member links with composite foreign keys", async () => {
@@ -175,8 +243,10 @@ describe("tenant-scoped immutable store panels", () => {
     await expect(createStorePanel(db, reader, {
       workspaceId: workspaceA, name: "Reader", storeIds: [storeA1], acknowledgeUnserviceable: false,
     })).rejects.toBeInstanceOf(StorePanelForbiddenError);
-    await expect(listStorePanels(db, reader, workspaceA)).resolves.toEqual([]);
-    await expect(listStorePanels(db, userA, workspaceB)).rejects.toBeInstanceOf(StorePanelAccessError);
+    await expect(listStorePanels(db, reader, workspaceA, { page: 1, pageSize: 25 }))
+      .resolves.toMatchObject({ panels: [], hasMore: false });
+    await expect(listStorePanels(db, userA, workspaceB, { page: 1, pageSize: 25 }))
+      .rejects.toBeInstanceOf(StorePanelAccessError);
   });
 
   it("reports a workspace-scoped panel name conflict", async () => {

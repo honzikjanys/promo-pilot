@@ -3,6 +3,16 @@ import type { Database, Queryable } from "@/lib/db-types";
 
 const storeIdsSchema = z.array(z.uuid()).min(1).max(2000);
 
+export const storePanelListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export const storePanelRevisionQuerySchema = z.object({
+  beforeRevision: z.coerce.number().int().min(1).max(2_147_483_647),
+  limit: z.coerce.number().int().min(1).max(20).default(5),
+});
+
 export const createStorePanelSchema = z.object({
   workspaceId: z.uuid(),
   name: z.string().trim().min(1).max(200),
@@ -56,8 +66,20 @@ export interface StorePanel {
   name: string;
   currentRevisionId: string;
   currentRevision: StorePanelRevision;
-  revisions: StorePanelRevision[];
+  revisionCount: number;
   createdAt: Date;
+}
+
+export interface StorePanelPage {
+  panels: StorePanel[];
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+export interface StorePanelRevisionPage {
+  revisions: StorePanelRevision[];
+  hasMore: boolean;
 }
 
 interface Membership {
@@ -155,6 +177,13 @@ async function insertRevision(
       ORDER BY c.chain_code, s.store_code, s.id`,
     [revision.id, input.panelId, input.workspaceId, input.storeIds],
   );
+  const sealed = await db.query(
+    `UPDATE store_panel_revisions SET sealed_at = now()
+      WHERE id = $1 AND sealed_at IS NULL
+      RETURNING id`,
+    [revision.id],
+  );
+  if (!sealed.rows[0]) throw new Error("Store panel revision could not be sealed");
   const members = await db.query<StorePanelMember>(
     `SELECT store_id AS "storeId", chain_id AS "chainId", chain_code AS "chainCode",
             store_code AS "storeCode", store_name AS name, street, city,
@@ -177,17 +206,25 @@ export async function listStorePanels(
   db: Queryable,
   userId: string,
   workspaceId: string,
-): Promise<StorePanel[]> {
+  paging: z.infer<typeof storePanelListQuerySchema>,
+): Promise<StorePanelPage> {
   await requireMembership(db, userId, workspaceId);
-  const panels = await db.query<Omit<StorePanel, "currentRevision" | "revisions">>(
+  const panelResult = await db.query<Omit<StorePanel, "currentRevision">>(
     `SELECT p.id, p.workspace_id AS "workspaceId", p.name,
-            p.current_revision_id AS "currentRevisionId", p.created_at AS "createdAt"
+            p.current_revision_id AS "currentRevisionId", p.created_at AS "createdAt",
+            (SELECT count(*)::integer FROM store_panel_revisions all_revisions
+              WHERE all_revisions.panel_id = p.id) AS "revisionCount"
        FROM store_panels p
       WHERE p.workspace_id = $1
-      ORDER BY lower(p.name), p.id`,
-    [workspaceId],
+      ORDER BY lower(p.name), p.id
+      LIMIT $2 OFFSET $3`,
+    [workspaceId, paging.pageSize + 1, (paging.page - 1) * paging.pageSize],
   );
-  if (panels.rows.length === 0) return [];
+  const hasMore = panelResult.rows.length > paging.pageSize;
+  const panels = panelResult.rows.slice(0, paging.pageSize);
+  if (panels.length === 0) {
+    return { panels: [], page: paging.page, pageSize: paging.pageSize, hasMore: false };
+  }
 
   const revisions = await db.query<{
     id: string;
@@ -199,9 +236,9 @@ export async function listStorePanels(
     `SELECT id, panel_id AS "panelId", revision_no AS "revisionNo",
             panel_name AS name, created_at AS "createdAt"
        FROM store_panel_revisions
-      WHERE workspace_id = $1 AND panel_id = ANY($2::uuid[])
-      ORDER BY panel_id, revision_no DESC`,
-    [workspaceId, panels.rows.map((panel) => panel.id)],
+      WHERE workspace_id = $1 AND id = ANY($2::uuid[])
+      ORDER BY panel_id`,
+    [workspaceId, panels.map((panel) => panel.currentRevisionId)],
   );
   const revisionIds = revisions.rows.map((revision) => revision.id);
   const members = revisionIds.length
@@ -240,12 +277,80 @@ export async function listStorePanels(
     revisionsByPanel.set(revision.panelId, list);
   }
 
-  return panels.rows.map((panel) => {
+  return {
+    panels: panels.map((panel) => {
     const history = revisionsByPanel.get(panel.id) ?? [];
     const currentRevision = history.find((revision) => revision.id === panel.currentRevisionId);
     if (!currentRevision) throw new Error("Store panel current revision is missing");
-    return { ...panel, currentRevision, revisions: history };
-  });
+    return { ...panel, currentRevision };
+    }),
+    page: paging.page,
+    pageSize: paging.pageSize,
+    hasMore,
+  };
+}
+
+export async function listStorePanelRevisions(
+  db: Queryable,
+  userId: string,
+  panelId: string,
+  beforeRevision: number,
+  limit: number,
+): Promise<StorePanelRevisionPage> {
+  const panel = await db.query<{ workspaceId: string }>(
+    `SELECT workspace_id AS "workspaceId" FROM store_panels WHERE id = $1`,
+    [panelId],
+  );
+  const workspaceId = panel.rows[0]?.workspaceId;
+  if (!workspaceId) throw new StorePanelNotFoundError("Store panel not found");
+  await requireMembership(db, userId, workspaceId);
+
+  const revisionResult = await db.query<{
+    id: string;
+    revisionNo: number;
+    name: string;
+    createdAt: Date;
+  }>(
+    `SELECT id, revision_no AS "revisionNo", panel_name AS name, created_at AS "createdAt"
+       FROM store_panel_revisions
+      WHERE workspace_id = $1 AND panel_id = $2 AND revision_no < $3
+      ORDER BY revision_no DESC
+      LIMIT $4`,
+    [workspaceId, panelId, beforeRevision, limit + 1],
+  );
+  const hasMore = revisionResult.rows.length > limit;
+  const revisions = revisionResult.rows.slice(0, limit);
+  const revisionIds = revisions.map((revision) => revision.id);
+  const members = revisionIds.length
+    ? await db.query<StorePanelMember & { panelRevisionId: string }>(
+      `SELECT panel_revision_id AS "panelRevisionId", store_id AS "storeId",
+              chain_id AS "chainId", chain_code AS "chainCode", store_code AS "storeCode",
+              store_name AS name, street, city, is_serviceable AS "isServiceable"
+         FROM store_panel_revision_stores
+        WHERE workspace_id = $1 AND panel_revision_id = ANY($2::uuid[])
+        ORDER BY panel_revision_id, chain_code, store_code, store_id`,
+      [workspaceId, revisionIds],
+    )
+    : { rows: [] as (StorePanelMember & { panelRevisionId: string })[] };
+
+  return {
+    revisions: revisions.map((revision) => ({
+      ...revision,
+      members: members.rows
+        .filter((member) => member.panelRevisionId === revision.id)
+        .map((member) => ({
+          storeId: member.storeId,
+          chainId: member.chainId,
+          chainCode: member.chainCode,
+          storeCode: member.storeCode,
+          name: member.name,
+          street: member.street,
+          city: member.city,
+          isServiceable: member.isServiceable,
+        })),
+    })),
+    hasMore,
+  };
 }
 
 export async function createStorePanel(
@@ -285,7 +390,7 @@ export async function createStorePanel(
       name: input.name,
       currentRevisionId: revision.id,
       currentRevision: revision,
-      revisions: [revision],
+      revisionCount: 1,
       createdAt: panel.createdAt,
     };
   } catch (error) {
@@ -362,10 +467,15 @@ export async function updateStorePanel(
     if (!updated.rows[0]) throw new StorePanelConflictError("Panel was updated by another user");
     await client.query("COMMIT");
 
-    const history = await listStorePanels(client, userId, workspaceId);
-    const result = history.find((item) => item.id === panel.id);
-    if (!result) throw new Error("Updated store panel could not be loaded");
-    return result;
+    return {
+      id: panel.id,
+      workspaceId,
+      name,
+      currentRevisionId: revision.id,
+      currentRevision: revision,
+      revisionCount: panel.currentRevisionNo + 1,
+      createdAt: panel.createdAt,
+    };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

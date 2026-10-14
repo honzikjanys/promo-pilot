@@ -9,15 +9,22 @@ import {
   StorePanelForbiddenError,
   StorePanelValidationError,
   listStorePanels,
+  storePanelListQuerySchema,
 } from "@/lib/store-panel-service";
 
 export async function GET(request: Request) {
   const userId = await currentUserId();
   if (!userId) return apiError(401, "UNAUTHENTICATED", "Přihlášení vypršelo.");
-  const workspaceId = z.uuid().safeParse(new URL(request.url).searchParams.get("workspaceId"));
+  const params = new URL(request.url).searchParams;
+  const workspaceId = z.uuid().safeParse(params.get("workspaceId"));
   if (!workspaceId.success) return apiError(400, "VALIDATION_FAILED", "Vyberte platný pracovní prostor.");
+  const paging = storePanelListQuerySchema.safeParse({
+    page: params.get("page") ?? undefined,
+    pageSize: params.get("pageSize") ?? undefined,
+  });
+  if (!paging.success) return apiError(400, "VALIDATION_FAILED", "Číslo stránky musí být kladné a pageSize v rozsahu 1 až 100.");
   try {
-    return NextResponse.json({ panels: await listStorePanels(database, userId, workspaceId.data) });
+    return NextResponse.json(await listStorePanels(database, userId, workspaceId.data, paging.data));
   } catch (error) {
     if (error instanceof StorePanelAccessError) {
       return apiError(404, "NOT_FOUND", "Pracovní prostor nebyl nalezen.");

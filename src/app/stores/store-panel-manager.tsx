@@ -5,6 +5,24 @@ import { previewStoreCodes, type StoreCodeCandidate } from "@/lib/store-code-pre
 import { requestJson } from "@/lib/reference-data-response";
 import type { StorePanel, StorePanelRevision } from "@/lib/store-panel-service";
 
+const PANEL_PAGE_SIZE = 25;
+const HISTORY_PAGE_SIZE = 5;
+
+interface PanelPage {
+  panels: StorePanel[];
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+interface PanelHistoryState {
+  revisions: StorePanelRevision[];
+  hasMore: boolean;
+  loaded: boolean;
+  loading: boolean;
+  error: string;
+}
+
 interface ChainOption {
   id: string;
   code: string;
@@ -18,25 +36,42 @@ interface Props {
   stores: StoreCodeCandidate[];
 }
 
-async function fetchPanels(workspaceId: string, signal?: AbortSignal): Promise<StorePanel[]> {
-  const request = await requestJson<{ error?: { message?: string }; panels: StorePanel[] }>(() =>
-    fetch(`/api/v1/panels?workspaceId=${encodeURIComponent(workspaceId)}`, { signal }));
+async function fetchPanels(workspaceId: string, page: number, signal?: AbortSignal): Promise<PanelPage> {
+  const params = new URLSearchParams({ workspaceId, page: String(page), pageSize: String(PANEL_PAGE_SIZE) });
+  const request = await requestJson<{ error?: { message?: string } } & PanelPage>(() =>
+    fetch(`/api/v1/panels?${params}`, { signal }));
   if (request.kind === "network-error") throw new Error("Spojení se přerušilo. Zkuste načíst panely znovu.");
   if (request.kind === "unreadable-response") throw new Error("Server vrátil nečitelnou odpověď.");
   if (!request.response.ok) throw new Error(request.body.error?.message ?? "Panely se nepodařilo načíst.");
-  return request.body.panels;
+  return request.body;
+}
+
+async function fetchPanelHistory(
+  panelId: string,
+  beforeRevision: number,
+): Promise<{ revisions: StorePanelRevision[]; hasMore: boolean }> {
+  const params = new URLSearchParams({ beforeRevision: String(beforeRevision), limit: String(HISTORY_PAGE_SIZE) });
+  const request = await requestJson<{ error?: { message?: string }; revisions: StorePanelRevision[]; hasMore: boolean }>(() =>
+    fetch(`/api/v1/panels/${encodeURIComponent(panelId)}/revisions?${params}`));
+  if (request.kind === "network-error") throw new Error("Spojení se přerušilo. Zkuste historii načíst znovu.");
+  if (request.kind === "unreadable-response") throw new Error("Server vrátil nečitelnou odpověď.");
+  if (!request.response.ok) throw new Error(request.body.error?.message ?? "Historii revizí se nepodařilo načíst.");
+  return request.body;
 }
 
 export function StorePanelManager({ workspaceId, readOnly, chains, stores }: Props) {
   const [panelState, setPanelState] = useState<{
     workspaceId: string;
     version: number;
-    panels: StorePanel[];
+    data: PanelPage | null;
     error: string;
-  }>({ workspaceId: "", version: -1, panels: [], error: "" });
+  }>({ workspaceId: "", version: -1, data: null, error: "" });
   const [reloadVersion, setReloadVersion] = useState(0);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState(false);
+  const [loadingMorePanels, setLoadingMorePanels] = useState(false);
+  const [loadMorePanelsError, setLoadMorePanelsError] = useState("");
+  const [historyByPanel, setHistoryByPanel] = useState<Record<string, PanelHistoryState>>({});
   const [chainId, setChainId] = useState(chains[0]?.id ?? "");
   const [name, setName] = useState("");
   const [codes, setCodes] = useState("");
@@ -45,14 +80,15 @@ export function StorePanelManager({ workspaceId, readOnly, chains, stores }: Pro
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchPanels(workspaceId, controller.signal).then((nextPanels) => {
-      setPanelState({ workspaceId, version: reloadVersion, panels: nextPanels, error: "" });
+    setLoadMorePanelsError("");
+    void fetchPanels(workspaceId, 1, controller.signal).then((data) => {
+      setPanelState({ workspaceId, version: reloadVersion, data, error: "" });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) {
         setPanelState({
           workspaceId,
           version: reloadVersion,
-          panels: [],
+          data: null,
           error: error instanceof Error ? error.message : "Panely se nepodařilo načíst.",
         });
       }
@@ -60,9 +96,72 @@ export function StorePanelManager({ workspaceId, readOnly, chains, stores }: Pro
     return () => controller.abort();
   }, [workspaceId, reloadVersion]);
 
-  const loading = panelState.workspaceId !== workspaceId || panelState.version !== reloadVersion;
+  const loading = panelState.workspaceId !== workspaceId || panelState.version !== reloadVersion
+    || (panelState.data === null && !panelState.error);
   const loadError = loading ? "" : panelState.error;
-  const panels = loading || loadError ? [] : panelState.panels;
+  const panels = loading || loadError ? [] : panelState.data?.panels ?? [];
+
+  async function loadMorePanels() {
+    const currentPage = panelState.data;
+    if (!currentPage?.hasMore || loadingMorePanels) return;
+    setLoadingMorePanels(true);
+    setLoadMorePanelsError("");
+    try {
+      const nextPage = await fetchPanels(workspaceId, currentPage.page + 1);
+      setPanelState((current) => {
+        if (current.workspaceId !== workspaceId || current.version !== reloadVersion || !current.data) return current;
+        return { ...current, data: { ...nextPage, panels: [...current.data.panels, ...nextPage.panels] } };
+      });
+    } catch (error) {
+      setLoadMorePanelsError(error instanceof Error ? error.message : "Další panely se nepodařilo načíst.");
+    } finally {
+      setLoadingMorePanels(false);
+    }
+  }
+
+  async function loadPanelHistory(panel: StorePanel, beforeRevision: number, append = false) {
+    if (historyByPanel[panel.id]?.loading) return;
+    setHistoryByPanel((current) => ({
+      ...current,
+      [panel.id]: {
+        revisions: current[panel.id]?.revisions ?? [],
+        hasMore: current[panel.id]?.hasMore ?? panel.revisionCount > 1,
+        loaded: current[panel.id]?.loaded ?? false,
+        loading: true,
+        error: "",
+      },
+    }));
+    try {
+      const page = await fetchPanelHistory(panel.id, beforeRevision);
+      setHistoryByPanel((current) => {
+        const previous = current[panel.id];
+        const revisions = append ? [...(previous?.revisions ?? []), ...page.revisions] : page.revisions;
+        return {
+          ...current,
+          [panel.id]: {
+            revisions: [...new Map(revisions.map((revision) => [revision.revisionNo, revision])).values()]
+              .sort((left, right) => right.revisionNo - left.revisionNo),
+            hasMore: page.hasMore,
+            loaded: true,
+            loading: false,
+            error: "",
+          },
+        };
+      });
+    } catch (error) {
+      setHistoryByPanel((current) => ({
+        ...current,
+        [panel.id]: {
+          revisions: current[panel.id]?.revisions ?? [],
+          hasMore: current[panel.id]?.hasMore ?? panel.revisionCount > 1,
+          loaded: current[panel.id]?.loaded ?? false,
+          loading: false,
+          error: error instanceof Error ? error.message : "Historii revizí se nepodařilo načíst.",
+        },
+      }));
+    }
+  }
+
   const editingPanel = panels.find((panel) => panel.id === editingPanelId);
   const retainedMembers = editingPanel?.currentRevision.members.filter((member) => member.chainId !== chainId) ?? [];
   const preview = previewStoreCodes(codes, chainId, stores);
@@ -122,6 +221,7 @@ export function StorePanelManager({ workspaceId, readOnly, chains, stores }: Pro
       if (request.kind === "unreadable-response") throw new Error("Server vrátil nečitelnou odpověď.");
       if (!request.response.ok) throw new Error(request.body.error?.message ?? "Panel se nepodařilo uložit.");
       resetForm();
+      setHistoryByPanel({});
       setReloadVersion((version) => version + 1);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Panel se nepodařilo uložit.");
@@ -184,14 +284,54 @@ export function StorePanelManager({ workspaceId, readOnly, chains, stores }: Pro
                         </li>
                       ))}
                     </ul>
-                    <details className="panel-history">
-                      <summary>Historie revizí ({panel.revisions.length})</summary>
-                      {panel.revisions.map((revision) => <RevisionSnapshot key={revision.id} revision={revision} current={revision.id === panel.currentRevisionId} />)}
+                    <details className="panel-history" onToggle={(event) => {
+                      if (event.currentTarget.open && !historyByPanel[panel.id]?.loaded) {
+                        void loadPanelHistory(panel, panel.currentRevision.revisionNo);
+                      }
+                    }}>
+                      <summary>Historie revizí ({panel.revisionCount})</summary>
+                      {panel.revisionCount <= 1 ? (
+                        <p className="muted">Panel zatím nemá starší revize.</p>
+                      ) : (
+                        <>
+                          {historyByPanel[panel.id]?.loading && <p className="reference-state" role="status">Načítám starší revize…</p>}
+                          {historyByPanel[panel.id]?.error && (
+                            <div className="reference-state" role="alert">
+                              <p className="form-error">{historyByPanel[panel.id].error}</p>
+                              <button className="button button-secondary" type="button" onClick={() => void loadPanelHistory(panel, panel.currentRevision.revisionNo)}>Zkusit znovu</button>
+                            </div>
+                          )}
+                          {historyByPanel[panel.id]?.revisions.map((revision) => (
+                            <RevisionSnapshot key={revision.id} revision={revision} current={false} />
+                          ))}
+                          {historyByPanel[panel.id]?.hasMore && historyByPanel[panel.id]?.loaded && (
+                            <button
+                              className="button button-secondary"
+                              type="button"
+                              disabled={historyByPanel[panel.id].loading}
+                              onClick={() => {
+                                const revisions = historyByPanel[panel.id].revisions;
+                                const beforeRevision = revisions[revisions.length - 1]?.revisionNo;
+                                if (beforeRevision) void loadPanelHistory(panel, beforeRevision, true);
+                              }}
+                            >Načíst starší revize</button>
+                          )}
+                        </>
+                      )}
                     </details>
                   </div>
                 </li>
               ))}
             </ul>
+          )}
+          {panelState.data?.hasMore && (
+            <div className="panel-actions">
+              <button className="button button-secondary" type="button" disabled={loadingMorePanels} onClick={() => void loadMorePanels()}>
+                {loadingMorePanels ? "Načítám…" : "Načíst další panely"}
+              </button>
+              {loadMorePanelsError && <p className="form-error" role="alert">{loadMorePanelsError}</p>}
+              {loadMorePanelsError && <button className="button button-secondary" type="button" disabled={loadingMorePanels} onClick={() => void loadMorePanels()}>Zkusit znovu</button>}
+            </div>
           )}
 
           {!readOnly && (
