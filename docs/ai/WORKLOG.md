@@ -36,12 +36,10 @@
 - `10ed622` — `fix: seal panel revisions and paginate history`; QUALITY nalezl legacy-upgrade mezeru pro DB s již aplikovanou migrací 003 a možnost vložení neinitial revision.
 - `5588469` — `fix: upgrade legacy panel snapshots safely`; migration 004 backfilluje/sealuje legacy data, vynucuje initial/current revision konzistenci a historii. QUALITY: bez nálezů.
 - `92721b4` — `test: allow PGlite seed test under suite load`; pouze timeout PGlite testu zvýšen na 15 s bez změny asercí. QUALITY: bez nálezů.
-- `148ca77` — `feat: freeze panel members in promotion revisions`; migration 005 propojuje promo draft s konkrétní sealed panel revision a zapečeťuje store membership snapshot. QUALITY nalezl bind-parameter overflow risk a ack reset.
-- `103cc0a` — `fix: bound promotion snapshots and reset panel acknowledgment`; set-based INSERT SELECT odstranil parametrický limit; confirmation checkbox resetuje panel change. QUALITY: bez nálezů.
+- `148ca77` — `feat: freeze panel members in promotion revisions`; migration 005 propojuje promo draft s konkrétní sealed panel revision a zapečeťuje store membership snapshot. QUALITY nalezl bind-parameter overflow risk a stale acknowledgment při přepnutí panelu.
+- `103cc0a` — `fix: bound promotion snapshots and reset panel acknowledgment`; set-based INSERT SELECT odstranil parametrický limit (regrese přes 4 682 stores) a confirmation checkbox resetuje panel change. QUALITY: bez nálezů.
 - `1a80ff1` — `docs: record promotion snapshot delivery evidence`; AC17 evidence aktualizována. QUALITY našel test count chybu.
 - `81908e5` — `docs: correct store panel test count`; opraveno z 6 na 12. QUALITY: bez faktických nálezů.
-- `148ca77` — `feat: freeze panel members in promotion revisions`; migration 005 a immutable normalized promotion store snapshot. QUALITY našel bind parameter limit a stale acknowledgment při přepnutí panelu.
-- `103cc0a` — `fix: bound promotion snapshots and reset panel acknowledgment`; set-based INSERT SELECT, 4 682 store regression, panel selection reset. QUALITY: bez nálezů v kontrolovaném rozsahu.
 
 ## Akceptační stav
 - AC01 částečně ověřeno pro workspace/promotion, chain/store, panel a promotion snapshot membership-scoped access, composite FK a reader permissions. `tests/tenant-promotions.test.ts` (5), `tests/reference-data.test.ts` (7), `tests/store-panels.test.ts` (12), `tests/promotion-store-snapshots.test.ts` (9), `tests/promotion-form-state.test.ts` (1); HTTP smoke ověřil promotion snapshot API, `400` bez acknowledgmentu a foreign/reader přístup v dřívějších slices. Soubory/export/import/comments zatím nejsou.
