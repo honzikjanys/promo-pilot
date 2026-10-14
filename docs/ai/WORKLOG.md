@@ -29,17 +29,19 @@
 - `bfaf945` — `test: cover database helper success and restore paths`; mock testy pro backup success/failure cleanup a restore target. QUALITY nalezl chybějící assertion přesné cesty `pg_restore --list`.
 - `450799b` — `test: assert backup validation target path`; test nyní porovnává kontrolní copy path s cestou `pg_restore`. QUALITY: bez nálezů v kontrolovaném rozsahu; omezení je mock-only ověření.
 - `6406c59` — `docs: record verified delivery and review status`; opraven historický worklog a doplněny ověřené dílčí stavy. QUALITY: bez faktických nálezů v kontrolovaném rozsahu.
+- `7e6f62a` — `feat: add tenant-scoped chains and stores`; migration 002, composite tenant FK, scoped chain/store API, `/stores` UI a PGlite tests. QUALITY nalezl permanentní initial loading state a testovací mezery pro server error/Unicode.
+- `e16606e` — `fix: show reference data on initial render`; server-provided data se vykreslí ihned, network vs unreadable response jsou rozlišené a diacritika/leading zero round-trip testované. QUALITY: bez nálezů v kontrolovaném rozsahu.
 
 ## Akceptační stav
-- AC01 částečně ověřeno jen pro workspace/promotion scoped query a cross-workspace FK. `tests/tenant-promotions.test.ts`: 5/5; souborové/download/export/import/comment cesty zatím nejsou.
+- AC01 částečně ověřeno pro workspace/promotion a chain/store membership-scoped access, composite FK a reader permissions. `tests/tenant-promotions.test.ts` (5), `tests/reference-data.test.ts` (7) a izolovaný HTTP smoke (403 reader, 404 cross-tenant, 401 anonymous). Soubory/export/import/comments zatím nejsou.
 - AI-D01 částečně ověřeno triggerem proti změně/smazání promotion revision a regresním testem; panel/číselníkové snapshoty chybí.
 - AC24 částečně ověřeno izolovaným syntetickým smoke: first setup/repair skriptu v dočasných `.env`, migrace 001, dvou-tenant seed, custom-format backup a restore do nové DB se 7 tabulkami; samostatný Next.js server ověřil login stránku, credentials provider, CSRF callback (200), session, jeden membership-scoped workspace, promo akci a anonymní API 401. První HTTP harness neměl předaný `NEXTAUTH_SECRET`, vrátil 401 a byl uklizen; opravený harness nastavil secrets v témže procesu a prošel. Testovací projekty/volume/dumpy i kopie aplikace odstraněny; původní PostgreSQL zůstal healthy a nezměněn. Čistý `npm install` ani kompletní onboarding na novém stroji ověřeny nebyly.
 - Ostatní AC01–AC24 a AI-D01–AI-D08 zůstávají plánované/neověřené dle `docs/ACCEPTANCE.md`, kromě částečných položek výše.
-- Seed/setup security regression suite: 13/13; úplná sada projektu: 18/18. `npm run typecheck`, `npm run lint`, `npm run build` a `git diff --check` prošly po seed změnách.
+- Plná Vitest sada: 27/27 ve 4 souborech; `npm run typecheck` a `npm run lint` prošly po reference-data fixes. Izolovaný production build z dočasného app directory/separate distDir prošel a zahrnul `/stores`, `/api/v1/chains`, `/api/v1/stores`; živá dev cache na portu 3000 zůstala nedotčena.
 - PowerShell `tests/db-local.test.ps1` prošel: endpoint guard, failed-copy cleanup, validace před atomickým backup rename, cleanup při chybě validace a izolovaný restore target. AST parser, `docker compose config --quiet` a `git check-ignore backups/` také prošly.
 - Izolovaný end-to-end DB + HTTP smoke a dočasný first-setup/repair smoke prošly na syntetických datech. Smoke nepokrývá čistou instalaci závislostí ani celý onboarding postup.
 
 ## Další kroky
 - DEVOPS připravil Windows runbook a backup/restore helper v `README-SETUP.md` a `scripts/db-local.ps1`; syntaxe helperu, Compose config a ignore pravidlo jsou ověřené. Izolovaný smoke test uvedený výše nezasáhl původní volume.
-- Další: pokračovat plánováním, dotazníky/snapshoty, schvalováním agenturou, export/import a realizací.
+- Další: přidat panely a immutable snapshot prodejen na promotion revision (AC17), hromadné vložení kódů s viditelnými neznámými/neservisovanými prodejnami, a potom dotazníkové verzování a schvalovací workflow.
 - Produkční Excel import, UPDATE/CANCEL kompatibilita, SalesApp, hosting, SSO, retence a obnova ze záloh zůstávají neověřené.
