@@ -91,13 +91,14 @@ afterEach(async () => {
 });
 
 describe("tenant-scoped immutable store panels", () => {
-  it("runs migrations 001, 002, and 003 once and records each exactly once", async () => {
+  it("runs migrations 001 through 004 once and records each exactly once", async () => {
     await applyMigrations(db, migrationDirectory);
     const records = await engine.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
     expect(records.rows.map((record) => record.name)).toEqual([
       "001_stage1.sql",
       "002_store_reference_data.sql",
       "003_store_panels.sql",
+      "004_store_panel_sealing_upgrade.sql",
     ]);
     await expect(engine.query("SELECT id FROM store_panels")).resolves.toBeDefined();
   });
@@ -135,6 +136,184 @@ describe("tenant-scoped immutable store panels", () => {
       await expect(engine.query("UPDATE store_panel_revision_stores SET store_name = 'mutated' WHERE panel_revision_id = $1", [revisionId])).rejects.toThrow("immutable");
       await expect(engine.query("DELETE FROM store_panel_revision_stores WHERE panel_revision_id = $1", [revisionId])).rejects.toThrow("immutable");
     }
+  });
+
+  it("upgrades a legacy 003 schema, seals its history, and allows the next service revision", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA, name: "Legacy", storeIds: [storeA1], acknowledgeUnserviceable: false,
+    });
+
+    await engine.exec(`
+      DROP TRIGGER store_panel_revisions_sealed_before_commit ON store_panel_revisions;
+      DROP TRIGGER store_panels_current_revision_guard ON store_panels;
+      DROP TRIGGER store_panel_revision_stores_immutable ON store_panel_revision_stores;
+      DROP TRIGGER store_panel_revisions_immutable ON store_panel_revisions;
+      DROP FUNCTION require_sealed_store_panel_revision() CASCADE;
+      DROP FUNCTION guard_store_panel_revision_store_mutation() CASCADE;
+      DROP FUNCTION guard_store_panel_revision_mutation() CASCADE;
+      DROP FUNCTION guard_store_panel_current_revision() CASCADE;
+      ALTER TABLE store_panel_revisions DROP COLUMN sealed_at;
+      CREATE FUNCTION reject_store_panel_revision_mutation() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'store panel revisions are immutable';
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER store_panel_revisions_immutable
+        BEFORE UPDATE OR DELETE ON store_panel_revisions
+        FOR EACH ROW EXECUTE FUNCTION reject_store_panel_revision_mutation();
+      CREATE TRIGGER store_panel_revision_stores_immutable
+        BEFORE UPDATE OR DELETE ON store_panel_revision_stores
+        FOR EACH ROW EXECUTE FUNCTION reject_store_panel_revision_mutation();
+      CREATE FUNCTION guard_store_panel_current_revision() RETURNS trigger AS $$
+      DECLARE
+        old_revision_no integer;
+        new_revision_no integer;
+      BEGIN
+        IF NEW.current_revision_id IS NOT DISTINCT FROM OLD.current_revision_id THEN
+          IF NEW.name IS DISTINCT FROM OLD.name THEN
+            RAISE EXCEPTION 'store panel name changes require a new revision';
+          END IF;
+          RETURN NEW;
+        END IF;
+        IF OLD.current_revision_id IS NULL THEN
+          old_revision_no := 0;
+        ELSE
+          SELECT revision_no INTO old_revision_no FROM store_panel_revisions
+           WHERE id = OLD.current_revision_id AND panel_id = OLD.id AND workspace_id = OLD.workspace_id;
+        END IF;
+        SELECT revision_no INTO new_revision_no FROM store_panel_revisions
+         WHERE id = NEW.current_revision_id AND panel_id = NEW.id AND workspace_id = NEW.workspace_id;
+        IF new_revision_no IS NULL OR new_revision_no <> old_revision_no + 1 THEN
+          RAISE EXCEPTION 'store panel current revision must advance by one';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER store_panels_current_revision_guard
+        BEFORE UPDATE OF current_revision_id, name ON store_panels
+        FOR EACH ROW EXECUTE FUNCTION guard_store_panel_current_revision();
+    `);
+    await engine.query("DELETE FROM schema_migrations WHERE name = '004_store_panel_sealing_upgrade.sql'");
+
+    await applyMigrations(db, migrationDirectory);
+    const legacyRevision = await engine.query<{ sealedAt: Date; createdAt: Date }>(
+      `SELECT sealed_at AS "sealedAt", created_at AS "createdAt"
+         FROM store_panel_revisions WHERE id = $1`,
+      [panel.currentRevisionId],
+    );
+    expect(legacyRevision.rows[0].sealedAt).toEqual(legacyRevision.rows[0].createdAt);
+    await expect(engine.query(
+      `INSERT INTO store_panel_revision_stores
+         (panel_revision_id, panel_id, workspace_id, store_id, chain_id, store_code,
+          chain_code, store_name, is_serviceable)
+      VALUES ($1, $2, $3, $4, $5, '00456', 'BIL', 'Late member', false)`,
+      [panel.currentRevisionId, panel.id, workspaceA, storeA2, chainA],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "UPDATE store_panel_revisions SET panel_name = 'mutated' WHERE id = $1",
+      [panel.currentRevisionId],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "DELETE FROM store_panel_revisions WHERE id = $1",
+      [panel.currentRevisionId],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "UPDATE store_panel_revision_stores SET store_name = 'mutated' WHERE panel_revision_id = $1",
+      [panel.currentRevisionId],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "DELETE FROM store_panel_revision_stores WHERE panel_revision_id = $1",
+      [panel.currentRevisionId],
+    )).rejects.toThrow("immutable");
+
+    const next = await updateStorePanel(db, userA, panel.id, {
+      expectedRevision: 1, name: "Legacy updated", acknowledgeUnserviceable: false,
+    });
+    expect(next.currentRevision.revisionNo).toBe(2);
+    expect(next.currentRevision.members).toMatchObject([{ storeCode: "00123", name: "Prodejna Praha" }]);
+  });
+
+  it("rejects a forged initial panel pointer to sealed revision 2 at commit", async () => {
+    const panelId = "00000000-0000-4000-8000-000000000101";
+    const revisionId = "00000000-0000-4000-8000-000000000102";
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO store_panels (id, workspace_id, name, current_revision_id, created_by)
+       VALUES ($1, $2, 'Forged', $3, $4)`,
+      [panelId, workspaceA, revisionId, userA],
+    );
+    await engine.query(
+      `INSERT INTO store_panel_revisions
+         (id, panel_id, workspace_id, revision_no, panel_name, created_by)
+       VALUES ($1, $2, $3, 2, 'Forged', $4)`,
+      [revisionId, panelId, workspaceA, userA],
+    );
+    await engine.query("UPDATE store_panel_revisions SET sealed_at = now() WHERE id = $1", [revisionId]);
+    await expect(engine.query("COMMIT")).rejects.toThrow("start at revision 1");
+    await engine.query("ROLLBACK");
+    await expect(engine.query("SELECT id FROM store_panels WHERE id = $1", [panelId]))
+      .resolves.toMatchObject({ rows: [] });
+  });
+
+  it("rejects an initial panel with an orphan sealed revision 2 at commit", async () => {
+    const panelId = "00000000-0000-4000-8000-000000000111";
+    const revisionOneId = "00000000-0000-4000-8000-000000000112";
+    const revisionTwoId = "00000000-0000-4000-8000-000000000113";
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO store_panels (id, workspace_id, name, current_revision_id, created_by)
+       VALUES ($1, $2, 'Orphan revision', $3, $4)`,
+      [panelId, workspaceA, revisionOneId, userA],
+    );
+    await engine.query(
+      `INSERT INTO store_panel_revisions
+         (id, panel_id, workspace_id, revision_no, panel_name, created_by)
+       VALUES ($1, $2, $3, 1, 'Orphan revision', $4),
+              ($5, $2, $3, 2, 'Orphan revision', $4)`,
+      [revisionOneId, panelId, workspaceA, userA, revisionTwoId],
+    );
+    await engine.query(
+      "UPDATE store_panel_revisions SET sealed_at = now() WHERE id IN ($1, $2)",
+      [revisionOneId, revisionTwoId],
+    );
+    await expect(engine.query("COMMIT")).rejects.toThrow("start at revision 1");
+    await engine.query("ROLLBACK");
+    await expect(engine.query("SELECT id FROM store_panels WHERE id = $1", [panelId]))
+      .resolves.toMatchObject({ rows: [] });
+  });
+
+  it("rejects sealing a new revision when the panel pointer stays on revision 1", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA, name: "Unpointed revision", storeIds: [storeA1], acknowledgeUnserviceable: false,
+    });
+    const revisionTwoId = "00000000-0000-4000-8000-000000000121";
+
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO store_panel_revisions
+         (id, panel_id, workspace_id, revision_no, panel_name, created_by)
+       VALUES ($1, $2, $3, 2, 'Unpointed revision', $4)`,
+      [revisionTwoId, panel.id, workspaceA, userA],
+    );
+    await engine.query("UPDATE store_panel_revisions SET sealed_at = now() WHERE id = $1", [revisionTwoId]);
+    await expect(engine.query("COMMIT")).rejects.toThrow("revision must be current");
+    await engine.query("ROLLBACK");
+
+    const persisted = await engine.query<{ id: string; currentRevisionId: string; revisionCount: number }>(
+      `SELECT p.current_revision_id AS "currentRevisionId", r.id,
+              count(*) OVER ()::integer AS "revisionCount"
+         FROM store_panels p
+         JOIN store_panel_revisions r ON r.panel_id = p.id
+        WHERE p.id = $1
+        ORDER BY r.revision_no`,
+      [panel.id],
+    );
+    expect(persisted.rows).toHaveLength(1);
+    expect(persisted.rows[0]).toMatchObject({
+      id: panel.currentRevisionId,
+      currentRevisionId: panel.currentRevisionId,
+      revisionCount: 1,
+    });
   });
 
   it("pages panels in stable order and returns only each current snapshot", async () => {
