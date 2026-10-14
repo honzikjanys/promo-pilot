@@ -292,26 +292,22 @@ export async function createPromotion(
     );
     const revision = revisionResult.rows[0];
     if (panel && storeSnapshot.length) {
-      const values: unknown[] = [];
-      const valueGroups = storeSnapshot.map((store) => {
-        const rowValues = [
-          workspace.id, promotionId, revision.revisionId, panel.panelId, panel.panelRevisionId,
-          store.storeId, store.storeCode, store.chainId, store.chainCode, store.name,
-          store.street, store.city, store.isActive, store.isServiceable,
-        ];
-        const placeholders = rowValues.map((value) => {
-          values.push(value);
-          return `$${values.length}`;
-        });
-        return `(${placeholders.join(", ")})`;
-      });
       await client.query(
         `INSERT INTO promotion_revision_stores
            (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
             source_panel_revision_id, store_id, store_code, chain_id, chain_code,
             name, street, city, is_active, is_serviceable)
-         VALUES ${valueGroups.join(", ")}`,
-        values,
+         SELECT member.workspace_id, $2, $3, member.panel_id, member.panel_revision_id,
+                member.store_id, member.store_code, member.chain_id, member.chain_code,
+                member.store_name, member.street, member.city, store.is_active,
+                member.is_serviceable
+           FROM store_panel_revision_stores member
+           JOIN stores store
+             ON store.id = member.store_id AND store.workspace_id = member.workspace_id
+          WHERE member.workspace_id = $1 AND member.panel_id = $4
+            AND member.panel_revision_id = $5
+          ORDER BY member.chain_code, member.store_code, member.store_id`,
+        [workspace.id, promotionId, revision.revisionId, panel.panelId, panel.panelRevisionId],
       );
     }
     const sealed = await client.query(

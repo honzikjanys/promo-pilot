@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
@@ -281,6 +282,63 @@ describe("immutable promotion store snapshots", () => {
       "SELECT count(*)::integer AS count FROM promotion_revision_stores WHERE promotion_revision_id = $1",
       [legacy.revision.id],
     )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+  });
+
+  it("creates and reads a panel-backed snapshot larger than PostgreSQL's bind parameter limit", async () => {
+    const panelId = randomUUID();
+    const panelRevisionId = randomUUID();
+    const storeCount = 4_682;
+
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO stores
+         (workspace_id, chain_id, store_code, name, street, city, is_active, is_serviceable)
+       SELECT $1, $2, 'BULK-' || lpad(sequence.value::text, 5, '0'),
+              'Synthetic store ' || sequence.value, 'Test street', 'Praha', true, true
+         FROM generate_series(1, $3::integer) AS sequence(value)`,
+      [workspaceA, chainA, storeCount],
+    );
+    await engine.query(
+      `INSERT INTO store_panels (id, workspace_id, name, current_revision_id, created_by)
+       VALUES ($1, $2, 'Large synthetic panel', $3, $4)`,
+      [panelId, workspaceA, panelRevisionId, userA],
+    );
+    await engine.query(
+      `INSERT INTO store_panel_revisions
+         (id, panel_id, workspace_id, revision_no, panel_name, created_by)
+       VALUES ($1, $2, $3, 1, 'Large synthetic panel', $4)`,
+      [panelRevisionId, panelId, workspaceA, userA],
+    );
+    await engine.query(
+      `INSERT INTO store_panel_revision_stores
+         (panel_revision_id, panel_id, workspace_id, store_id, chain_id, store_code,
+          chain_code, store_name, street, city, is_serviceable)
+       SELECT $1, $2, store.workspace_id, store.id, store.chain_id, store.store_code,
+              chain.chain_code, store.name, store.street, store.city, store.is_serviceable
+         FROM stores store
+         JOIN chains chain ON chain.id = store.chain_id AND chain.workspace_id = store.workspace_id
+        WHERE store.workspace_id = $3 AND store.store_code LIKE 'BULK-%'
+        ORDER BY chain.chain_code, store.store_code, store.id`,
+      [panelRevisionId, panelId, workspaceA],
+    );
+    await engine.query(
+      "UPDATE store_panel_revisions SET sealed_at = now() WHERE id = $1",
+      [panelRevisionId],
+    );
+    await engine.query("COMMIT");
+
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "SNAP-LARGE", {
+      panelRevisionId,
+    }));
+    const details = await getPromotion(db, userA, created.id);
+
+    expect(details?.storeSnapshot).toHaveLength(storeCount);
+    expect(details?.storeSnapshot[0].storeCode).toBe("BULK-00001");
+    expect(details?.storeSnapshot.at(-1)?.storeCode).toBe("BULK-04682");
+    await expect(engine.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM promotion_revision_stores WHERE promotion_revision_id = $1",
+      [created.revisionId],
+    )).resolves.toMatchObject({ rows: [{ count: storeCount }] });
   });
 
   it("validates every panel member at commit rather than accepting a matching partial count", async () => {

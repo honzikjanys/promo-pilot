@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { selectPromotionPanelRevision } from "@/lib/promotion-form-state";
 
 interface Props {
   workspaceId: string;
@@ -24,7 +25,11 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [panelRevisionId, setPanelRevisionId] = useState("");
+  const [panelSelection, setPanelSelection] = useState({
+    panelRevisionId: "",
+    acknowledgeUnserviceable: false,
+  });
+  const { panelRevisionId, acknowledgeUnserviceable } = panelSelection;
   const selectedPanel = storePanels.find((panel) => panel.revisionId === panelRevisionId);
   const unserviceableCount = selectedPanel?.members.filter((member) => !member.isServiceable).length ?? 0;
   const serviceableCount = (selectedPanel?.members.length ?? 0) - unserviceableCount;
@@ -47,7 +52,7 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
           startDate: formData.get("startDate"),
           endDate: formData.get("endDate"),
           panelRevisionId: formData.get("panelRevisionId") || undefined,
-          acknowledgeUnserviceable: formData.get("acknowledgeUnserviceable") === "on",
+          acknowledgeUnserviceable,
         }),
       });
       const result = await response.json();
@@ -87,7 +92,11 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
           <select
             name="panelRevisionId"
             value={panelRevisionId}
-            onChange={(event) => setPanelRevisionId(event.currentTarget.value)}
+            onChange={(event) => {
+              const selectedRevisionId = event.currentTarget.value;
+              setPanelSelection((current) =>
+                selectPromotionPanelRevision(current, selectedRevisionId));
+            }}
           >
             <option value="">Bez panelu</option>
             {storePanels.map((panel) => (
@@ -104,7 +113,16 @@ export function PromotionForm({ workspaceId, storePanels }: Props) {
         ) : <p>Bez panelu · 0 prodejen</p>}
         {unserviceableCount > 0 && (
           <label className="panel-acknowledgment">
-            <input name="acknowledgeUnserviceable" type="checkbox" required />
+            <input
+              name="acknowledgeUnserviceable"
+              type="checkbox"
+              checked={acknowledgeUnserviceable}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setPanelSelection((current) => ({ ...current, acknowledgeUnserviceable: checked }));
+              }}
+              required
+            />
             Potvrzuji zahrnutí {unserviceableCount} neservisovatelných prodejen.
           </label>
         )}
