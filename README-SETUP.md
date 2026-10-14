@@ -17,6 +17,8 @@ V kořeni repozitáře spusť `npm install`. Příkaz respektuje existující `p
 5. `npm run db:seed` vloží syntetická demo data. Je povolen jen mimo `NODE_ENV=production`, s `DEMO_SEED_ENABLED=true` a lokální `DATABASE_URL` (`localhost`, `127.0.0.1` nebo `::1`). Výpis obsahuje demo e-maily, nikdy heslo.
 6. `npm run dev` spustí Next.js; otevři `http://localhost:3000`.
 
+Pokud se po změně `DEMO_SEED_PASSWORD` již vytvořené demo účty nepřihlásí novým heslem, spusť `npm run db:reset-demo-passwords`. Příkaz synchronizuje hash hesla pouze pro oba rezervované demo účty; vyžaduje `DEMO_SEED_ENABLED=true`, neprázdné `DEMO_SEED_PASSWORD`, prostředí mimo produkci a PostgreSQL na loopback adrese. Před změnou ověří oba účty i jejich členství v přesně určených demo workspaces v jedné transakci. Nemění ostatní data ani účty. Heslo ani jeho hash se nevypisují. Před spuštěním ověř, že jde o tvoji lokální databázi.
+
 ### Sdílené výchozí dotazníky
 
 Po aplikaci migrací lze explicitně vložit nebo ověřit sdílené výchozí šablony příkazem `npm run db:seed-questionnaires`. Příkaz přijímá pouze `DATABASE_URL` směřující na `localhost`, `127.0.0.1` nebo `::1` a odmítá `NODE_ENV=production`; při opakování nepřepisuje existující sdílená mapování. Seed vytvoří publikované CDU/CDU s POS, pracovní koncepty Letákové akce a Úkolu a explicitní `NONE` pro Info o letáku. Tichou promoci nemapuje. Metodiku Letákové akce musí před publikací potvrdit agentura.
