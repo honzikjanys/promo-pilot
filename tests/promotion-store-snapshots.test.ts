@@ -18,6 +18,12 @@ import {
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 import { createStorePanel, updateStorePanel } from "@/lib/store-panel-service";
+import {
+  createQuestionnaire,
+  publishQuestionnaireVersion,
+  questionnaireDefinitionSchema,
+  updateQuestionnaireVersion,
+} from "@/lib/questionnaire-service";
 
 const migrationDirectory = fileURLToPath(new URL("../migrations", import.meta.url));
 let engine: PGlite;
@@ -274,6 +280,55 @@ describe("immutable promotion store snapshots", () => {
       page: 2,
       hasMore: false,
       revisions: [{ revisionNo: 1, diff: null }],
+    });
+  });
+
+  it("distinguishes different questionnaire templates with the same display name and version", async () => {
+    const definition = questionnaireDefinitionSchema.parse({
+      title: "Stejný název dotazníku",
+      questions: [{ id: randomUUID(), type: "text", label: "Poznámka", required: false }],
+    });
+    await engine.query(
+      "UPDATE memberships SET role = 'client_admin' WHERE user_id = $1 AND workspace_id = $2",
+      [userA, workspaceA],
+    );
+    async function createTemplate(templateKey: string) {
+      const created = await createQuestionnaire(db, userA, {
+        workspaceId: workspaceA,
+        key: templateKey,
+        name: "Stejný název",
+        definition,
+      });
+      await updateQuestionnaireVersion(db, userA, created.versionId, {
+        expectedVersion: 1,
+        definition,
+      });
+      await publishQuestionnaireVersion(db, userA, created.versionId, 2);
+      return created.versionId;
+    }
+
+    const firstVersionId = await createTemplate("same-name-first");
+    const secondVersionId = await createTemplate("same-name-second");
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "HISTORY-QUESTIONNAIRE", {
+      questionnaire: { mode: "TEMPLATE", templateVersionId: firstVersionId },
+    }));
+    await appendPromotionDraftRevision(db, userA, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Podzimní káva",
+        productName: "Káva 250 g",
+        type: "CDU",
+        startDate: "2026-11-02",
+        endDate: "2026-11-15",
+        questionnaire: { mode: "TEMPLATE", templateVersionId: secondVersionId },
+      }));
+
+    const history = await listPromotionRevisions(db, userA, created.id, { page: 1, pageSize: 10 });
+    expect(history?.revisions[0].diff?.changes).toContainEqual({
+      field: "questionnaire",
+      label: "Dotazník",
+      before: "Stejný název · klient / same-name-first · verze 1",
+      after: "Stejný název · klient / same-name-second · verze 1",
     });
   });
 

@@ -393,6 +393,8 @@ export async function listPromotionRevisions(
             r.questionnaire_mode AS "questionnaireMode",
             r.questionnaire_template_version_id AS "questionnaireVersionId",
             template.name AS "questionnaireTemplateName",
+            template.scope AS "questionnaireTemplateScope",
+            template.template_key AS "questionnaireTemplateKey",
             version.version_no AS "questionnaireVersionNo",
             r.questionnaire_content_hash AS "questionnaireContentHash",
             previous.id AS "previousRevisionId", previous.title AS "previousTitle",
@@ -404,6 +406,8 @@ export async function listPromotionRevisions(
             previous.questionnaire_mode AS "previousQuestionnaireMode",
             previous.questionnaire_template_version_id AS "previousQuestionnaireVersionId",
             previous_template.name AS "previousQuestionnaireTemplateName",
+            previous_template.scope AS "previousQuestionnaireTemplateScope",
+            previous_template.template_key AS "previousQuestionnaireTemplateKey",
             previous_version.version_no AS "previousQuestionnaireVersionNo",
             previous.questionnaire_content_hash AS "previousQuestionnaireContentHash"
        FROM promotion_revisions r
@@ -523,8 +527,18 @@ export async function listPromotionRevisions(
       || row.previousQuestionnaireVersionId !== row.questionnaireVersionId
       || row.previousQuestionnaireContentHash !== row.questionnaireContentHash) {
       addChange("questionnaire", "Dotazník", questionnaireDescription(
-        row.previousQuestionnaireMode, row.previousQuestionnaireTemplateName, row.previousQuestionnaireVersionNo,
-      ), questionnaireDescription(row.questionnaireMode, row.questionnaireTemplateName, row.questionnaireVersionNo));
+        row.previousQuestionnaireMode,
+        row.previousQuestionnaireTemplateName,
+        row.previousQuestionnaireTemplateScope,
+        row.previousQuestionnaireTemplateKey,
+        row.previousQuestionnaireVersionNo,
+      ), questionnaireDescription(
+        row.questionnaireMode,
+        row.questionnaireTemplateName,
+        row.questionnaireTemplateScope,
+        row.questionnaireTemplateKey,
+        row.questionnaireVersionNo,
+      ));
     }
     return {
       id: row.id,
@@ -562,16 +576,22 @@ function panelDescription(name: string | null, revisionNo: number | null): strin
 function questionnaireDescription(
   mode: "UNCONFIGURED" | "NONE" | "TEMPLATE" | null,
   templateName: string | null,
+  templateScope: "AGENCY" | "WORKSPACE" | null,
+  templateKey: string | null,
   versionNo: number | null,
 ): string {
   if (mode === "NONE") return "Bez dotazníku";
   if (mode === "UNCONFIGURED" || mode === null) return "Nenakonfigurováno";
-  return `${templateName ?? "Dotazník"}${versionNo === null ? "" : ` · verze ${versionNo}`}`;
+  const scope = templateScope === "AGENCY" ? "agentura" : "klient";
+  const identity = templateKey ? `${scope} / ${templateKey}` : scope;
+  return `${templateName ?? "Dotazník"} · ${identity}${versionNo === null ? "" : ` · verze ${versionNo}`}`;
 }
 
 interface RevisionHistoryRow extends PromotionRevisionHistoryEntry {
   panelRevisionId: string | null;
   questionnaireVersionId: string | null;
+  questionnaireTemplateScope: "AGENCY" | "WORKSPACE" | null;
+  questionnaireTemplateKey: string | null;
   questionnaireContentHash: string | null;
   previousRevisionId: string | null;
   previousTitle: string | null;
@@ -585,6 +605,8 @@ interface RevisionHistoryRow extends PromotionRevisionHistoryEntry {
   previousQuestionnaireMode: "UNCONFIGURED" | "NONE" | "TEMPLATE" | null;
   previousQuestionnaireVersionId: string | null;
   previousQuestionnaireTemplateName: string | null;
+  previousQuestionnaireTemplateScope: "AGENCY" | "WORKSPACE" | null;
+  previousQuestionnaireTemplateKey: string | null;
   previousQuestionnaireVersionNo: number | null;
   previousQuestionnaireContentHash: string | null;
 }
