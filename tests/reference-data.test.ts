@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ReferenceDataForm } from "@/app/stores/reference-data-form";
 import type { Database, Queryable } from "@/lib/db-types";
 import { applyMigrations } from "../scripts/migrate";
 import {
@@ -103,12 +106,20 @@ describe("tenant-scoped reference data", () => {
       workspaceId: workspaceA,
       chainId: chainA,
       storeCode: "00123",
-      name: "Prodejna Praha",
-      city: "Praha",
+      name: "Prodejna Žižkov",
+      street: "Česká",
+      city: "České Budějovice",
     });
     await createStore(db, userA, input);
     await expect(listStores(db, userA, workspaceA)).resolves.toMatchObject([
-      { storeCode: "00123", city: "Praha", chainCode: "BIL", chainName: "Billa" },
+      {
+        storeCode: "00123",
+        name: "Prodejna Žižkov",
+        street: "Česká",
+        city: "České Budějovice",
+        chainCode: "BIL",
+        chainName: "Billa",
+      },
     ]);
   });
 
@@ -165,5 +176,31 @@ describe("tenant-scoped reference data", () => {
       });
       expect(store.chainId).toBe(chain.id);
     }
+  });
+});
+
+describe("reference data form initial render", () => {
+  it("shows server-provided chains and stores without a loading marker", () => {
+    const markup = renderToStaticMarkup(createElement(ReferenceDataForm, {
+      workspaces: [{ id: "workspace-1", name: "Workspace A", role: "requester" }],
+      initialWorkspaceId: "workspace-1",
+      initialChains: [{ id: "chain-1", code: "BIL", name: "Billa" }],
+      initialStores: [{
+        id: "store-1",
+        chainId: "chain-1",
+        chainCode: "BIL",
+        chainName: "Billa",
+        storeCode: "00123",
+        name: "Prodejna Žižkov",
+        street: "Česká",
+        city: "Praha",
+        isActive: true,
+        isServiceable: true,
+      }],
+    }));
+
+    expect(markup).toContain("Billa");
+    expect(markup).toContain("Prodejna Žižkov");
+    expect(markup).not.toContain("Načítám řetězce a prodejny");
   });
 });

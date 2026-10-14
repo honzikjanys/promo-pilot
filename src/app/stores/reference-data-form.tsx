@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import { requestJson } from "@/lib/reference-data-response";
 
 interface WorkspaceOption {
   id: string;
@@ -38,8 +39,8 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
   const [workspaceId, setWorkspaceId] = useState(initialWorkspaceId);
   const [chains, setChains] = useState(initialChains);
   const [stores, setStores] = useState(initialStores);
-  const [chainId, setChainId] = useState("");
-  const [loading, setLoading] = useState(Boolean(initialWorkspaceId));
+  const [chainId, setChainId] = useState(initialChains[0]?.id ?? "");
+  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [chainError, setChainError] = useState("");
   const [storeError, setStoreError] = useState("");
@@ -61,15 +62,21 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
     loadController.current = controller;
     const requestSignal = signal ?? controller.signal;
     try {
-      const [chainResponse, storeResponse] = await Promise.all([
-        fetch(`/api/v1/chains?workspaceId=${encodeURIComponent(id)}`, { signal: requestSignal }),
-        fetch(`/api/v1/stores?workspaceId=${encodeURIComponent(id)}`, { signal: requestSignal }),
-      ]);
-      const [chainResult, storeResult] = await Promise.all([
-        chainResponse.json(),
-        storeResponse.json(),
+      const [chainRequest, storeRequest] = await Promise.all([
+        requestJson<{ error?: { message?: string }; chains: Chain[] }>(() =>
+          fetch(`/api/v1/chains?workspaceId=${encodeURIComponent(id)}`, { signal: requestSignal })),
+        requestJson<{ error?: { message?: string }; stores: Store[] }>(() =>
+          fetch(`/api/v1/stores?workspaceId=${encodeURIComponent(id)}`, { signal: requestSignal })),
       ]);
       if (requestSignal.aborted) return;
+      if (chainRequest.kind === "network-error" || storeRequest.kind === "network-error") {
+        throw new Error("Spojení se přerušilo. Zkuste akci zopakovat.");
+      }
+      if (chainRequest.kind === "unreadable-response" || storeRequest.kind === "unreadable-response") {
+        throw new Error("Server vrátil nečitelnou odpověď. Zkuste akci zopakovat.");
+      }
+      const { response: chainResponse, body: chainResult } = chainRequest;
+      const { response: storeResponse, body: storeResult } = storeRequest;
       if (!chainResponse.ok || !storeResponse.ok) {
         throw new Error(chainResult.error?.message ?? storeResult.error?.message ?? "Číselník se nepodařilo načíst.");
       }
@@ -95,16 +102,25 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
     const form = event.currentTarget;
     const formData = new FormData(form);
     try {
-      const response = await fetch("/api/v1/chains", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          code: formData.get("code"),
-          name: formData.get("name"),
-        }),
-      });
-      const result = await response.json();
+      const request = await requestJson<{ error?: { message?: string }; chain: Chain }>(() =>
+        fetch("/api/v1/chains", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspaceId,
+            code: formData.get("code"),
+            name: formData.get("name"),
+          }),
+        }));
+      if (request.kind === "network-error") {
+        setChainError("Spojení se přerušilo. Zkuste akci zopakovat.");
+        return;
+      }
+      if (request.kind === "unreadable-response") {
+        setChainError("Server vrátil nečitelnou odpověď. Zkuste akci zopakovat.");
+        return;
+      }
+      const { response, body: result } = request;
       if (!response.ok) {
         setChainError(result.error?.message ?? "Řetězec se nepodařilo uložit.");
         return;
@@ -113,8 +129,6 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
       setChainId(result.chain.id);
       await loadReferenceData(workspaceId);
       setChainId(result.chain.id);
-    } catch {
-      setChainError("Spojení se přerušilo. Zkuste akci zopakovat.");
     } finally {
       setPending(false);
     }
@@ -127,29 +141,36 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
     const form = event.currentTarget;
     const formData = new FormData(form);
     try {
-      const response = await fetch("/api/v1/stores", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          chainId: formData.get("chainId"),
-          storeCode: formData.get("storeCode"),
-          name: formData.get("name"),
-          street: formData.get("street"),
-          city: formData.get("city"),
-          isActive: formData.get("isActive") === "on",
-          isServiceable: formData.get("isServiceable") === "on",
-        }),
-      });
-      const result = await response.json();
+      const request = await requestJson<{ error?: { message?: string } }>(() =>
+        fetch("/api/v1/stores", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspaceId,
+            chainId: formData.get("chainId"),
+            storeCode: formData.get("storeCode"),
+            name: formData.get("name"),
+            street: formData.get("street"),
+            city: formData.get("city"),
+            isActive: formData.get("isActive") === "on",
+            isServiceable: formData.get("isServiceable") === "on",
+          }),
+        }));
+      if (request.kind === "network-error") {
+        setStoreError("Spojení se přerušilo. Zkuste akci zopakovat.");
+        return;
+      }
+      if (request.kind === "unreadable-response") {
+        setStoreError("Server vrátil nečitelnou odpověď. Zkuste akci zopakovat.");
+        return;
+      }
+      const { response, body: result } = request;
       if (!response.ok) {
         setStoreError(result.error?.message ?? "Prodejnu se nepodařilo uložit.");
         return;
       }
       form.reset();
       await loadReferenceData(workspaceId);
-    } catch {
-      setStoreError("Spojení se přerušilo. Zkuste akci zopakovat.");
     } finally {
       setPending(false);
     }
