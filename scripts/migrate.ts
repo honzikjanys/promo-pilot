@@ -9,6 +9,7 @@ const migrationNames = [
   "002_store_reference_data.sql",
   "003_store_panels.sql",
   "004_store_panel_sealing_upgrade.sql",
+  "005_promotion_store_snapshots.sql",
 ];
 
 export async function applyMigrations(

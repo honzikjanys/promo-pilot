@@ -35,6 +35,28 @@ export default async function PromotionDetailPage({
           <div><dt>ID promoce</dt><dd className="mono">{promotion.id}</dd></div>
           <div><dt>ID revize</dt><dd className="mono">{promotion.revisionId}</dd></div>
         </dl>
+        <section className="promotion-snapshot" aria-labelledby="snapshot-heading">
+          <div className="section-heading">
+            <p className="eyebrow">ZMRAZENÝ ROZSAH</p>
+            <h2 id="snapshot-heading">
+              {promotion.panelName
+                ? `${promotion.panelName} · revize ${promotion.panelRevisionNo}`
+                : "Bez panelu"}
+            </h2>
+            <p>{promotion.storeSnapshot.length} prodejen ve snapshotu</p>
+          </div>
+          {promotion.storeSnapshot.length ? (
+            <ul className="promotion-snapshot-list">
+              {promotion.storeSnapshot.map((store) => (
+                <li key={store.storeId}>
+                  <span className="promotion-snapshot-code">{store.chainCode} · {store.storeCode}</span>
+                  <span className="promotion-snapshot-name">{store.name}</span>
+                  <span className="mono promotion-snapshot-id">{store.storeId}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="muted">Tato revize nemá přiřazené prodejny.</p>}
+        </section>
         <p className="muted detail-note">Uložený koncept tvoří neměnný snímek revize. Změny budou v další etapě vytvářet novou revizi.</p>
       </section>
     </main>

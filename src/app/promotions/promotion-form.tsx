@@ -5,12 +5,29 @@ import { useState, type FormEvent } from "react";
 
 interface Props {
   workspaceId: string;
+  storePanels: PromotionFormPanel[];
 }
 
-export function PromotionForm({ workspaceId }: Props) {
+export interface PromotionFormPanel {
+  revisionId: string;
+  name: string;
+  revisionNo: number;
+  members: {
+    storeCode: string;
+    chainCode: string;
+    name: string;
+    isServiceable: boolean;
+  }[];
+}
+
+export function PromotionForm({ workspaceId, storePanels }: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [panelRevisionId, setPanelRevisionId] = useState("");
+  const selectedPanel = storePanels.find((panel) => panel.revisionId === panelRevisionId);
+  const unserviceableCount = selectedPanel?.members.filter((member) => !member.isServiceable).length ?? 0;
+  const serviceableCount = (selectedPanel?.members.length ?? 0) - unserviceableCount;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -29,6 +46,8 @@ export function PromotionForm({ workspaceId }: Props) {
           type: formData.get("type"),
           startDate: formData.get("startDate"),
           endDate: formData.get("endDate"),
+          panelRevisionId: formData.get("panelRevisionId") || undefined,
+          acknowledgeUnserviceable: formData.get("acknowledgeUnserviceable") === "on",
         }),
       });
       const result = await response.json();
@@ -64,6 +83,31 @@ export function PromotionForm({ workspaceId }: Props) {
         </label>
         <label>Datum od<input name="startDate" type="date" required /></label>
         <label>Datum do<input name="endDate" type="date" required /></label>
+        <label className="form-wide">Panel prodejen
+          <select
+            name="panelRevisionId"
+            value={panelRevisionId}
+            onChange={(event) => setPanelRevisionId(event.currentTarget.value)}
+          >
+            <option value="">Bez panelu</option>
+            {storePanels.map((panel) => (
+              <option key={panel.revisionId} value={panel.revisionId}>
+                {panel.name} · revize {panel.revisionNo}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="promotion-panel-summary" aria-live="polite">
+        {selectedPanel ? (
+          <p>{selectedPanel.members.length} prodejen · {serviceableCount} servisovatelných · {unserviceableCount} neservisovatelných</p>
+        ) : <p>Bez panelu · 0 prodejen</p>}
+        {unserviceableCount > 0 && (
+          <label className="panel-acknowledgment">
+            <input name="acknowledgeUnserviceable" type="checkbox" required />
+            Potvrzuji zahrnutí {unserviceableCount} neservisovatelných prodejen.
+          </label>
+        )}
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="button button-primary" disabled={pending} type="submit">

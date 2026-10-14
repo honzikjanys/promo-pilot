@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
+import { applyMigrations } from "../scripts/migrate";
 import {
   createPromotion,
   getPromotion,
@@ -11,9 +11,9 @@ import {
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 
-const migrationPath = fileURLToPath(new URL("../migrations/001_stage1.sql", import.meta.url));
+const migrationDirectory = fileURLToPath(new URL("../migrations", import.meta.url));
 let engine: PGlite;
-let db: Queryable;
+let db: Database;
 let userA: string;
 let userB: string;
 let workspaceA: string;
@@ -23,13 +23,21 @@ let revisionB: string;
 
 beforeEach(async () => {
   engine = new PGlite();
-  db = {
+  const queryable: Queryable = {
     query: async <Row>(text: string, values: readonly unknown[] = []) => {
+      if (values.length === 0 && text.split(";").filter((statement) => statement.trim()).length > 1) {
+        await engine.exec(text);
+        return { rows: [] as Row[] };
+      }
       const result = await engine.query<Row>(text, [...values]);
       return { rows: result.rows };
     },
   };
-  await engine.exec(await readFile(migrationPath, "utf8"));
+  db = {
+    ...queryable,
+    connect: async () => ({ query: queryable.query.bind(queryable), release: () => undefined }),
+  };
+  await applyMigrations(db, migrationDirectory);
   const users = await engine.query<{ id: string }>(
     `INSERT INTO users (email, password_hash, display_name)
      VALUES ('client-a@example.test', 'not-a-real-password', 'Klient A'),

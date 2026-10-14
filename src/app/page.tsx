@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
-import { PromotionForm } from "@/app/promotions/promotion-form";
+import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 import { SignOutButton } from "@/app/sign-out-button";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
 import { listPromotions, listWorkspaces } from "@/lib/promotion-service";
+import { listStorePanels } from "@/lib/store-panel-service";
 
 export default async function HomePage({
   searchParams,
@@ -20,6 +21,26 @@ export default async function HomePage({
   const promotions = workspace
     ? await listPromotions(database, session.user.id, workspace.id)
     : [];
+  const storePanels: PromotionFormPanel[] = [];
+  if (workspace) {
+    let page = 1;
+    while (true) {
+      const result = await listStorePanels(database, session.user.id, workspace.id, { page, pageSize: 100 });
+      storePanels.push(...result.panels.map((panel) => ({
+        revisionId: panel.currentRevision.id,
+        name: panel.currentRevision.name,
+        revisionNo: panel.currentRevision.revisionNo,
+        members: panel.currentRevision.members.map((member) => ({
+          storeCode: member.storeCode,
+          chainCode: member.chainCode,
+          name: member.name,
+          isServiceable: member.isServiceable,
+        })),
+      })));
+      if (!result.hasMore) break;
+      page += 1;
+    }
+  }
 
   return (
     <main className="app-shell">
@@ -71,7 +92,7 @@ export default async function HomePage({
             ) : (
               <section className="create-section">
                 <div className="section-heading"><p className="eyebrow">NOVÁ AKCE</p><h2>Vytvořit koncept</h2></div>
-                <PromotionForm workspaceId={workspace.id} />
+                <PromotionForm workspaceId={workspace.id} storePanels={storePanels} />
               </section>
             )}
           </>

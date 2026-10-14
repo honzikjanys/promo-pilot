@@ -49,6 +49,8 @@ h2 { margin: 0; font-size: 21px; }
 .section-heading { margin-bottom: 20px; }
 .promotion-form, .form-stack { display: grid; gap: 18px; }
 .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.promotion-panel-summary { display: grid; gap: 10px; }
+.promotion-panel-summary p { margin: 0; color: var(--muted); font-size: 13px; }
 label { display: grid; gap: 7px; font-size: 13px; font-weight: 650; }
 input, select { width: 100%; min-height: 42px; padding: 9px 11px; color: var(--ink); background: var(--surface); border: 1px solid #bac6c3; border-radius: 3px; }
 input:hover, select:hover { border-color: #829693; }
@@ -128,6 +130,15 @@ input:hover, select:hover { border-color: #829693; }
 .detail-grid > div { padding: 19px 12px 19px 0; border-bottom: 1px solid var(--line); }
 .detail-grid dt { margin-bottom: 8px; color: var(--muted); font-size: 12px; }
 .detail-grid dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.promotion-snapshot { margin-top: 30px; padding-top: 22px; border-top: 1px solid var(--line); }
+.promotion-snapshot .section-heading { margin-bottom: 12px; }
+.promotion-snapshot h2 { margin-bottom: 7px; }
+.promotion-snapshot .section-heading > p:last-child { margin: 0; color: var(--muted); font-size: 13px; }
+.promotion-snapshot-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.promotion-snapshot-list li { min-height: 56px; display: grid; grid-template-columns: 140px minmax(0, 1fr) minmax(130px, auto); align-items: center; gap: 14px; padding: 10px 8px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.48); }
+.promotion-snapshot-code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.promotion-snapshot-name, .promotion-snapshot-id { overflow-wrap: anywhere; }
+.promotion-snapshot-id { color: var(--muted); text-align: right; }
 .detail-note { margin-top: 23px; font-size: 13px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
@@ -160,5 +171,7 @@ input:hover, select:hover { border-color: #829693; }
   .chain-list li { grid-template-columns: 90px minmax(0, 1fr); }
   .panel-codes { grid-column: auto; }
   .panel-member-list li { align-items: start; flex-direction: column; }
+  .promotion-snapshot-list li { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .promotion-snapshot-id { text-align: left; }
   .login-panel { padding: 28px 22px; }
 }

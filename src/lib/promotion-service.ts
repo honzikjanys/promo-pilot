@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Database, Queryable } from "@/lib/db-types";
 
@@ -18,6 +18,8 @@ export const promotionInputSchema = z.object({
   type: z.enum(promotionTypes),
   startDate: z.iso.date(),
   endDate: z.iso.date(),
+  panelRevisionId: z.uuid().optional(),
+  acknowledgeUnserviceable: z.boolean().default(false),
 }).refine((promotion) => promotion.startDate <= promotion.endDate, {
   message: "Datum do nesmí být před datem od.",
   path: ["endDate"],
@@ -45,7 +47,41 @@ export interface PromotionSummary {
   createdAt: Date;
 }
 
+export interface PromotionStoreSnapshot {
+  workspaceId: string;
+  promotionId: string;
+  promotionRevisionId: string;
+  sourcePanelId: string;
+  sourcePanelRevisionId: string;
+  storeId: string;
+  storeCode: string;
+  chainId: string;
+  chainCode: string;
+  name: string;
+  street: string | null;
+  city: string | null;
+  isActive: boolean;
+  isServiceable: boolean;
+}
+
+export interface PromotionDetail extends PromotionSummary {
+  panelRevisionId: string | null;
+  panelName: string | null;
+  panelRevisionNo: number | null;
+  storeSnapshot: PromotionStoreSnapshot[];
+}
+
+interface PanelRevisionSource {
+  panelId: string;
+  panelRevisionId: string;
+  workspaceId: string;
+  panelName: string;
+  revisionNo: number;
+}
+
 export class WorkspaceAccessError extends Error {}
+
+export class PromotionValidationError extends Error {}
 
 export async function listWorkspaces(
   db: Queryable,
@@ -116,13 +152,14 @@ export async function getPromotion(
   db: Queryable,
   userId: string,
   promotionId: string,
-): Promise<PromotionSummary | null> {
-  const result = await db.query<PromotionSummary>(
+): Promise<PromotionDetail | null> {
+  const result = await db.query<PromotionDetail>(
     `SELECT p.id, p.workspace_id AS "workspaceId", p.promotion_code AS code, r.id AS "revisionId",
             r.revision_no AS "revisionNo", r.title,
             r.product_name AS "productName", r.promotion_type AS type,
             r.start_date::text AS "startDate", r.end_date::text AS "endDate",
-            r.created_at AS "createdAt"
+            r.created_at AS "createdAt", r.panel_revision_id AS "panelRevisionId",
+            source.panel_name AS "panelName", source.revision_no AS "panelRevisionNo"
        FROM promotions p
        JOIN memberships m
          ON m.workspace_id = p.workspace_id AND m.user_id = $1
@@ -130,10 +167,27 @@ export async function getPromotion(
          ON r.id = p.current_revision_id
         AND r.promotion_id = p.id
         AND r.workspace_id = p.workspace_id
+         LEFT JOIN store_panel_revisions source
+           ON source.id = r.panel_revision_id
+          AND source.panel_id = r.panel_id
+          AND source.workspace_id = r.workspace_id
       WHERE p.id = $2`,
     [userId, promotionId],
   );
-  return result.rows[0] ?? null;
+    const promotion = result.rows[0];
+    if (!promotion) return null;
+    const stores = await db.query<PromotionStoreSnapshot>(
+      `SELECT workspace_id AS "workspaceId", promotion_id AS "promotionId",
+              promotion_revision_id AS "promotionRevisionId", source_panel_id AS "sourcePanelId",
+              source_panel_revision_id AS "sourcePanelRevisionId", store_id AS "storeId",
+              store_code AS "storeCode", chain_id AS "chainId", chain_code AS "chainCode",
+              name, street, city, is_active AS "isActive", is_serviceable AS "isServiceable"
+         FROM promotion_revision_stores
+        WHERE promotion_revision_id = $1
+        ORDER BY chain_code, store_code, store_id`,
+      [promotion.revisionId],
+    );
+    return { ...promotion, storeSnapshot: stores.rows };
 }
 
 export async function createPromotion(
@@ -149,6 +203,44 @@ export async function createPromotion(
       throw new WorkspaceAccessError("Workspace access denied");
     }
 
+    let panel: PanelRevisionSource | null = null;
+    let storeSnapshot: Omit<PromotionStoreSnapshot, "promotionId" | "promotionRevisionId">[] = [];
+    if (input.panelRevisionId) {
+      const panelRevisionResult = await client.query<PanelRevisionSource>(
+        `SELECT panel_id AS "panelId", id AS "panelRevisionId", workspace_id AS "workspaceId",
+                panel_name AS "panelName", revision_no AS "revisionNo"
+           FROM store_panel_revisions
+          WHERE id = $1 AND workspace_id = $2 AND sealed_at IS NOT NULL
+          FOR SHARE`,
+        [input.panelRevisionId, workspace.id],
+      );
+      panel = panelRevisionResult.rows[0] ?? null;
+      if (!panel) throw new WorkspaceAccessError("Workspace access denied");
+
+      const stores = await client.query<Omit<PromotionStoreSnapshot, "promotionId" | "promotionRevisionId">>(
+        `SELECT member.workspace_id AS "workspaceId", member.panel_id AS "sourcePanelId",
+                member.panel_revision_id AS "sourcePanelRevisionId", member.store_id AS "storeId",
+                member.store_code AS "storeCode", member.chain_id AS "chainId",
+                member.chain_code AS "chainCode", member.store_name AS name,
+                member.street, member.city, store.is_active AS "isActive",
+                member.is_serviceable AS "isServiceable"
+           FROM store_panel_revision_stores member
+           JOIN stores store
+             ON store.id = member.store_id AND store.workspace_id = member.workspace_id
+          WHERE member.panel_revision_id = $1 AND member.panel_id = $2
+            AND member.workspace_id = $3
+          ORDER BY member.chain_code, member.store_code, member.store_id
+          FOR SHARE OF store`,
+        [panel.panelRevisionId, panel.panelId, workspace.id],
+      );
+      storeSnapshot = stores.rows;
+      if (!input.acknowledgeUnserviceable && storeSnapshot.some((store) => !store.isServiceable)) {
+        throw new PromotionValidationError(
+          "Potvrďte, že chcete do akce zahrnout neservisovatelné prodejny.",
+        );
+      }
+    }
+
     const promotionResult = await client.query<{
       id: string;
       promotion_code: string;
@@ -159,6 +251,13 @@ export async function createPromotion(
       [workspace.id, input.code, userId],
     );
     const promotion = promotionResult.rows[0];
+    const promotionId = promotion.id;
+    const revisionId = randomUUID();
+    const snapshotStores = storeSnapshot.map((store) => ({
+      ...store,
+      promotionId,
+      promotionRevisionId: revisionId,
+    }));
     const snapshot = {
       schemaVersion: 1,
       code: promotion.promotion_code,
@@ -167,22 +266,61 @@ export async function createPromotion(
       type: input.type,
       startDate: input.startDate,
       endDate: input.endDate,
+      panel: panel ? {
+        panelId: panel.panelId,
+        panelRevisionId: panel.panelRevisionId,
+        name: panel.panelName,
+        revisionNo: panel.revisionNo,
+      } : null,
+      stores: snapshotStores,
     };
     const snapshotJson = JSON.stringify(snapshot);
     const contentHash = createHash("sha256").update(snapshotJson).digest("hex");
     const revisionResult = await client.query<PromotionSummary>(
       `INSERT INTO promotion_revisions
-         (promotion_id, workspace_id, revision_no, title, product_name,
-          promotion_type, start_date, end_date, snapshot, content_hash, created_by)
-       VALUES ($1, $2, 1, $3, $4, $5, $6::date, $7::date, $8::jsonb, $9, $10)
+        (id, promotion_id, workspace_id, revision_no, title, product_name,
+         promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+         panel_id, panel_revision_id, store_snapshot_sealed)
+       VALUES ($1, $2, $3, 1, $4, $5, $6, $7::date, $8::date, $9::jsonb, $10, $11, $12, $13, false)
       RETURNING id AS "revisionId", revision_no AS "revisionNo", title,
                  product_name AS "productName", promotion_type AS type,
                  start_date::text AS "startDate", end_date::text AS "endDate",
                  created_at AS "createdAt"`,
-      [promotion.id, workspace.id, input.title, input.productName, input.type,
-        input.startDate, input.endDate, snapshotJson, contentHash, userId],
+      [revisionId, promotionId, workspace.id, input.title, input.productName, input.type,
+        input.startDate, input.endDate, snapshotJson, contentHash, userId,
+        panel?.panelId ?? null, panel?.panelRevisionId ?? null],
     );
     const revision = revisionResult.rows[0];
+    if (panel && storeSnapshot.length) {
+      const values: unknown[] = [];
+      const valueGroups = storeSnapshot.map((store) => {
+        const rowValues = [
+          workspace.id, promotionId, revision.revisionId, panel.panelId, panel.panelRevisionId,
+          store.storeId, store.storeCode, store.chainId, store.chainCode, store.name,
+          store.street, store.city, store.isActive, store.isServiceable,
+        ];
+        const placeholders = rowValues.map((value) => {
+          values.push(value);
+          return `$${values.length}`;
+        });
+        return `(${placeholders.join(", ")})`;
+      });
+      await client.query(
+        `INSERT INTO promotion_revision_stores
+           (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+            source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+            name, street, city, is_active, is_serviceable)
+         VALUES ${valueGroups.join(", ")}`,
+        values,
+      );
+    }
+    const sealed = await client.query(
+      `UPDATE promotion_revisions SET store_snapshot_sealed = true
+        WHERE id = $1 AND store_snapshot_sealed = false
+        RETURNING id`,
+      [revision.revisionId],
+    );
+    if (!sealed.rows[0]) throw new Error("Promotion store snapshot could not be sealed");
     await client.query(
       `UPDATE promotions SET current_revision_id = $1 WHERE id = $2 AND workspace_id = $3`,
       [revision.revisionId, promotion.id, workspace.id],

@@ -6,6 +6,7 @@ import {
   createPromotion,
   listPromotions,
   promotionInputSchema,
+  PromotionValidationError,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 
@@ -47,6 +48,9 @@ export async function POST(request: Request) {
     const promotion = await createPromotion(database, userId, parsed.data);
     return NextResponse.json({ promotion }, { status: 201 });
   } catch (error) {
+    if (error instanceof PromotionValidationError) {
+      return apiError(400, "VALIDATION_FAILED", error.message);
+    }
     if (error instanceof WorkspaceAccessError) {
       return apiError(404, "NOT_FOUND", "Pracovní prostor nebyl nalezen.");
     }

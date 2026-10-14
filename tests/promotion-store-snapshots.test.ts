@@ -1,0 +1,376 @@
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Database, Queryable } from "@/lib/db-types";
+import { applyMigrations } from "../scripts/migrate";
+import {
+  createPromotion,
+  getPromotion,
+  PromotionValidationError,
+  promotionInputSchema,
+  WorkspaceAccessError,
+} from "@/lib/promotion-service";
+import { createStorePanel, updateStorePanel } from "@/lib/store-panel-service";
+
+const migrationDirectory = fileURLToPath(new URL("../migrations", import.meta.url));
+let engine: PGlite;
+let db: Database;
+let userA: string;
+let userB: string;
+let workspaceA: string;
+let workspaceB: string;
+let chainA: string;
+let storeA1: string;
+let storeA2: string;
+let storeB: string;
+
+beforeEach(async () => {
+  engine = new PGlite();
+  const queryable: Queryable = {
+    query: async <Row>(text: string, values: readonly unknown[] = []) => {
+      if (values.length === 0 && text.split(";").filter((statement) => statement.trim()).length > 1) {
+        await engine.exec(text);
+        return { rows: [] as Row[] };
+      }
+      const result = await engine.query<Row>(text, [...values]);
+      return { rows: result.rows };
+    },
+  };
+  db = {
+    ...queryable,
+    connect: async () => ({ query: queryable.query.bind(queryable), release: () => undefined }),
+  };
+  await applyMigrations(db, migrationDirectory);
+
+  const users = await engine.query<{ id: string }>(
+    `INSERT INTO users (email, password_hash, display_name)
+     VALUES ('snapshot-a@example.test', 'synthetic', 'User A'),
+            ('snapshot-b@example.test', 'synthetic', 'User B') RETURNING id`,
+  );
+  [userA, userB] = users.rows.map((user) => user.id);
+  const organizations = await engine.query<{ id: string }>(
+    "INSERT INTO organizations (name) VALUES ('Snapshot A'), ('Snapshot B') RETURNING id",
+  );
+  const workspaces = await engine.query<{ id: string }>(
+    `INSERT INTO client_workspaces (organization_id, name, slug)
+     VALUES ($1, 'Workspace A', 'snapshot-a'), ($2, 'Workspace B', 'snapshot-b') RETURNING id`,
+    organizations.rows.map((organization) => organization.id),
+  );
+  [workspaceA, workspaceB] = workspaces.rows.map((workspace) => workspace.id);
+  await engine.query(
+    `INSERT INTO memberships (user_id, workspace_id, role)
+     VALUES ($1, $2, 'requester'), ($3, $4, 'requester')`,
+    [userA, workspaceA, userB, workspaceB],
+  );
+  const chains = await engine.query<{ id: string }>(
+    `INSERT INTO chains (workspace_id, chain_code, name)
+     VALUES ($1, 'BIL', 'Billa'), ($2, 'TES', 'Tesco') RETURNING id`,
+    [workspaceA, workspaceB],
+  );
+  [chainA] = chains.rows.map((chain) => chain.id);
+  const stores = await engine.query<{ id: string }>(
+    `INSERT INTO stores (workspace_id, chain_id, store_code, name, street, city, is_active, is_serviceable)
+     VALUES ($1, $2, '00123', 'Prodejna Praha', 'Česká', 'Praha', true, true),
+            ($1, $2, '00456', 'Prodejna Brno', 'Moravská', 'Brno', false, false),
+            ($3, $4, '00123', 'Cizí prodejna', 'Jiná', 'Brno', true, true) RETURNING id`,
+    [workspaceA, chains.rows[0].id, workspaceB, chains.rows[1].id],
+  );
+  [storeA1, storeA2, storeB] = stores.rows.map((store) => store.id);
+});
+
+afterEach(async () => {
+  await engine.close();
+});
+
+function promotionInput(workspaceId: string, code: string, overrides: Record<string, unknown> = {}) {
+  return promotionInputSchema.parse({
+    workspaceId,
+    code,
+    title: "Podzimní káva",
+    productName: "Káva 250 g",
+    type: "CDU",
+    startDate: "2026-11-02",
+    endDate: "2026-11-15",
+    ...overrides,
+  });
+}
+
+async function insertLegacyPromotionRevision(workspaceId: string, userId: string, code: string) {
+  const promotion = await engine.query<{ id: string }>(
+    `INSERT INTO promotions (workspace_id, promotion_code, created_by)
+     VALUES ($1, $2, $3) RETURNING id`,
+    [workspaceId, code, userId],
+  );
+  const revision = await engine.query<{ id: string; store_snapshot_sealed: boolean }>(
+    `INSERT INTO promotion_revisions
+       (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+        start_date, end_date, snapshot, content_hash, created_by)
+     VALUES ($1, $2, 1, 'Legacy', 'Legacy product', 'CDU', '2026-11-02', '2026-11-15',
+             '{"schemaVersion":1}', repeat('a', 64), $3)
+     RETURNING id, store_snapshot_sealed`,
+    [promotion.rows[0].id, workspaceId, userId],
+  );
+  return { promotionId: promotion.rows[0].id, revision: revision.rows[0] };
+}
+
+describe("immutable promotion store snapshots", () => {
+  it("captures exact panel members and the action-time active flag in JSON and normalized rows", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Praha + Brno",
+      storeIds: [storeA1, storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "SNAP-001", {
+      panelRevisionId: panel.currentRevisionId,
+      acknowledgeUnserviceable: true,
+    }));
+
+    const snapshot = await engine.query<{
+      panel_id: string;
+      panel_revision_id: string;
+      store_snapshot_sealed: boolean;
+      snapshot: { panel: { panelId: string; panelRevisionId: string }; stores: { storeCode: string; isActive: boolean }[] };
+    }>(
+      `SELECT panel_id, panel_revision_id, store_snapshot_sealed, snapshot
+         FROM promotion_revisions WHERE id = $1`,
+      [created.revisionId],
+    );
+    expect(snapshot.rows[0]).toMatchObject({
+      panel_id: panel.id,
+      panel_revision_id: panel.currentRevisionId,
+      store_snapshot_sealed: true,
+    });
+    expect(snapshot.rows[0].snapshot.panel).toMatchObject({
+      panelId: panel.id,
+      panelRevisionId: panel.currentRevisionId,
+      revisionNo: 1,
+    });
+    expect(snapshot.rows[0].snapshot.stores).toMatchObject([
+      { storeCode: "00123", isActive: true, isServiceable: true },
+      { storeCode: "00456", isActive: false, isServiceable: false },
+    ]);
+    const details = await getPromotion(db, userA, created.id);
+    expect(details).toMatchObject({
+      panelRevisionId: panel.currentRevisionId,
+      panelName: "Praha + Brno",
+      panelRevisionNo: 1,
+      storeSnapshot: [
+        { storeCode: "00123", isActive: true, isServiceable: true },
+        { storeCode: "00456", isActive: false, isServiceable: false },
+      ],
+    });
+    expect(details?.storeSnapshot.map((store) => store.storeId)).toEqual([storeA1, storeA2]);
+  });
+
+  it("keeps a promotion snapshot unchanged after its source panel and store change", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Původní panel",
+      storeIds: [storeA1],
+      acknowledgeUnserviceable: false,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "SNAP-002", {
+      panelRevisionId: panel.currentRevisionId,
+    }));
+    await engine.query(
+      "UPDATE stores SET name = 'Nový název', is_active = false WHERE id = $1",
+      [storeA1],
+    );
+    const changedPanel = await updateStorePanel(db, userA, panel.id, {
+      expectedRevision: 1,
+      name: "Upravený panel",
+      storeIds: [storeA1, storeA2],
+      acknowledgeUnserviceable: true,
+    });
+
+    const details = await getPromotion(db, userA, created.id);
+    expect(changedPanel.currentRevision.revisionNo).toBe(2);
+    expect(details?.panelRevisionId).toBe(panel.currentRevisionId);
+    expect(details?.panelName).toBe("Původní panel");
+    expect(details?.storeSnapshot).toMatchObject([{
+      storeId: storeA1,
+      storeCode: "00123",
+      name: "Prodejna Praha",
+      isActive: true,
+    }]);
+  });
+
+  it("rejects a foreign panel revision without disclosing its existence", async () => {
+    const foreignPanel = await createStorePanel(db, userB, {
+      workspaceId: workspaceB,
+      name: "Tenant B",
+      storeIds: [storeB],
+      acknowledgeUnserviceable: false,
+    });
+    await expect(createPromotion(db, userA, promotionInput(workspaceA, "SNAP-003", {
+      panelRevisionId: foreignPanel.currentRevisionId,
+    }))).rejects.toBeInstanceOf(WorkspaceAccessError);
+    await expect(engine.query(
+      "SELECT id FROM promotions WHERE workspace_id = $1 AND promotion_code = 'SNAP-003'",
+      [workspaceA],
+    )).resolves.toMatchObject({ rows: [] });
+  });
+
+  it("requires explicit acknowledgment for an unserviceable panel member", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Neservisované",
+      storeIds: [storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const input = promotionInput(workspaceA, "SNAP-004", { panelRevisionId: panel.currentRevisionId });
+    const error = await createPromotion(db, userA, input).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(PromotionValidationError);
+    expect(error).toMatchObject({
+      message: "Potvrďte, že chcete do akce zahrnout neservisovatelné prodejny.",
+    });
+    await expect(createPromotion(db, userA, {
+      ...input,
+      acknowledgeUnserviceable: true,
+    })).resolves.toMatchObject({ code: "SNAP-004" });
+  });
+
+  it("blocks child inserts after sealing and blocks all snapshot row updates/deletes", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Immutable",
+      storeIds: [storeA1],
+      acknowledgeUnserviceable: false,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "SNAP-005", {
+      panelRevisionId: panel.currentRevisionId,
+    }));
+    const revisionStore = (await engine.query<{ promotionId: string; promotionRevisionId: string; sourcePanelId: string; sourcePanelRevisionId: string }>(
+      `SELECT promotion_id AS "promotionId", promotion_revision_id AS "promotionRevisionId",
+              source_panel_id AS "sourcePanelId", source_panel_revision_id AS "sourcePanelRevisionId"
+         FROM promotion_revision_stores WHERE promotion_revision_id = $1`,
+      [created.revisionId],
+    )).rows[0];
+
+    await expect(engine.query(
+      `INSERT INTO promotion_revision_stores
+         (workspace_id, promotion_id, promotion_revision_id, source_panel_id, source_panel_revision_id,
+          store_id, store_code, chain_id, chain_code, name, is_active, is_serviceable)
+       VALUES ($1, $2, $3, $4, $5, $6, '00456', $7, 'BIL', 'Late store', false, false)`,
+      [workspaceA, revisionStore.promotionId, revisionStore.promotionRevisionId,
+        revisionStore.sourcePanelId, revisionStore.sourcePanelRevisionId, storeA2, chainA],
+    )).rejects.toThrow("can only be inserted before sealing");
+    await expect(engine.query(
+      "UPDATE promotion_revision_stores SET name = 'Mutated' WHERE promotion_revision_id = $1",
+      [created.revisionId],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "DELETE FROM promotion_revision_stores WHERE promotion_revision_id = $1",
+      [created.revisionId],
+    )).rejects.toThrow("immutable");
+  });
+
+  it("creates no-panel drafts as sealed empty scopes and defaults legacy revisions to sealed", async () => {
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "SNAP-006"));
+    const detail = await getPromotion(db, userA, created.id);
+    expect(detail).toMatchObject({ panelRevisionId: null, panelName: null, storeSnapshot: [] });
+    await expect(engine.query(
+      "SELECT store_snapshot_sealed FROM promotion_revisions WHERE id = $1",
+      [created.revisionId],
+    )).resolves.toMatchObject({ rows: [{ store_snapshot_sealed: true }] });
+
+    const legacy = await insertLegacyPromotionRevision(workspaceA, userA, "LEGACY-001");
+    expect(legacy.revision.store_snapshot_sealed).toBe(true);
+    await expect(engine.query(
+      "SELECT count(*)::integer AS count FROM promotion_revision_stores WHERE promotion_revision_id = $1",
+      [legacy.revision.id],
+    )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+  });
+
+  it("validates every panel member at commit rather than accepting a matching partial count", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Completeness",
+      storeIds: [storeA1, storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const promotion = await engine.query<{ id: string }>(
+      `INSERT INTO promotions (workspace_id, promotion_code, created_by)
+       VALUES ($1, 'SNAP-007', $2) RETURNING id`,
+      [workspaceA, userA],
+    );
+    const revisionId = "00000000-0000-4000-8000-000000000701";
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+          start_date, end_date, snapshot, content_hash, created_by, panel_id, panel_revision_id,
+          store_snapshot_sealed)
+       VALUES ($1, $2, $3, 1, 'Incomplete', 'Product', 'CDU', '2026-11-02', '2026-11-15',
+               '{}', repeat('b', 64), $4, $5, $6, false)`,
+      [revisionId, promotion.rows[0].id, workspaceA, userA, panel.id, panel.currentRevisionId],
+    );
+    await engine.query(
+      `INSERT INTO promotion_revision_stores
+         (workspace_id, promotion_id, promotion_revision_id, source_panel_id, source_panel_revision_id,
+          store_id, store_code, chain_id, chain_code, name, street, city, is_active, is_serviceable)
+       SELECT member.workspace_id, $1, $2, member.panel_id, member.panel_revision_id,
+              member.store_id, member.store_code, member.chain_id, member.chain_code,
+              member.store_name, member.street, member.city, store.is_active, member.is_serviceable
+         FROM store_panel_revision_stores member
+         JOIN stores store ON store.id = member.store_id AND store.workspace_id = member.workspace_id
+        WHERE member.panel_revision_id = $3
+        ORDER BY member.store_id LIMIT 1`,
+      [promotion.rows[0].id, revisionId, panel.currentRevisionId],
+    );
+    await engine.query("UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1", [revisionId]);
+    await expect(engine.query("COMMIT")).rejects.toThrow("missing or differs from panel membership");
+    await engine.query("ROLLBACK");
+  });
+
+  it("rejects a forged active flag at commit and accepts the service-created snapshot", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Active flag validation",
+      storeIds: [storeA1, storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const promotion = await engine.query<{ id: string }>(
+      `INSERT INTO promotions (workspace_id, promotion_code, created_by)
+       VALUES ($1, 'SNAP-008', $2) RETURNING id`,
+      [workspaceA, userA],
+    );
+    const revisionId = "00000000-0000-4000-8000-000000000801";
+    await engine.query("BEGIN");
+    await engine.query(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+          start_date, end_date, snapshot, content_hash, created_by, panel_id, panel_revision_id,
+          store_snapshot_sealed)
+       VALUES ($1, $2, $3, 1, 'Forged active flag', 'Product', 'CDU', '2026-11-02', '2026-11-15',
+               '{}', repeat('c', 64), $4, $5, $6, false)`,
+      [revisionId, promotion.rows[0].id, workspaceA, userA, panel.id, panel.currentRevisionId],
+    );
+    await engine.query(
+      `INSERT INTO promotion_revision_stores
+         (workspace_id, promotion_id, promotion_revision_id, source_panel_id, source_panel_revision_id,
+          store_id, store_code, chain_id, chain_code, name, street, city, is_active, is_serviceable)
+       SELECT member.workspace_id, $1, $2, member.panel_id, member.panel_revision_id,
+              member.store_id, member.store_code, member.chain_id, member.chain_code,
+              member.store_name, member.street, member.city, NOT store.is_active, member.is_serviceable
+         FROM store_panel_revision_stores member
+         JOIN stores store ON store.id = member.store_id AND store.workspace_id = member.workspace_id
+        WHERE member.panel_revision_id = $3
+        ORDER BY member.store_id`,
+      [promotion.rows[0].id, revisionId, panel.currentRevisionId],
+    );
+    await engine.query("UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1", [revisionId]);
+    await expect(engine.query("COMMIT")).rejects.toThrow("is_active differs from the current store state");
+    await engine.query("ROLLBACK");
+    await expect(engine.query(
+      "SELECT id FROM promotion_revisions WHERE id = $1",
+      [revisionId],
+    )).resolves.toMatchObject({ rows: [] });
+
+    await expect(createPromotion(db, userA, promotionInput(workspaceA, "SNAP-009", {
+      panelRevisionId: panel.currentRevisionId,
+      acknowledgeUnserviceable: true,
+    }))).resolves.toMatchObject({ code: "SNAP-009" });
+  });
+});
