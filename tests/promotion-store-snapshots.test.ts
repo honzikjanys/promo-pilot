@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
 import { applyMigrations } from "../scripts/migrate";
 import {
+  appendPromotionDraftRevision,
   createPromotion,
   getPromotion,
+  PromotionConflictError,
+  PromotionForbiddenError,
   PromotionValidationError,
   promotionInputSchema,
+  promotionRevisionInputSchema,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 import { createStorePanel, updateStorePanel } from "@/lib/store-panel-service";
@@ -18,6 +22,7 @@ let engine: PGlite;
 let db: Database;
 let userA: string;
 let userB: string;
+let readerA: string;
 let workspaceA: string;
 let workspaceB: string;
 let chainA: string;
@@ -46,9 +51,10 @@ beforeEach(async () => {
   const users = await engine.query<{ id: string }>(
     `INSERT INTO users (email, password_hash, display_name)
      VALUES ('snapshot-a@example.test', 'synthetic', 'User A'),
-            ('snapshot-b@example.test', 'synthetic', 'User B') RETURNING id`,
+            ('snapshot-b@example.test', 'synthetic', 'User B'),
+            ('snapshot-reader@example.test', 'synthetic', 'Reader A') RETURNING id`,
   );
-  [userA, userB] = users.rows.map((user) => user.id);
+  [userA, userB, readerA] = users.rows.map((user) => user.id);
   const organizations = await engine.query<{ id: string }>(
     "INSERT INTO organizations (name) VALUES ('Snapshot A'), ('Snapshot B') RETURNING id",
   );
@@ -60,8 +66,8 @@ beforeEach(async () => {
   [workspaceA, workspaceB] = workspaces.rows.map((workspace) => workspace.id);
   await engine.query(
     `INSERT INTO memberships (user_id, workspace_id, role)
-     VALUES ($1, $2, 'requester'), ($3, $4, 'requester')`,
-    [userA, workspaceA, userB, workspaceB],
+    VALUES ($1, $2, 'requester'), ($3, $4, 'requester'), ($5, $2, 'reader')`,
+      [userA, workspaceA, userB, workspaceB, readerA],
   );
   const chains = await engine.query<{ id: string }>(
     `INSERT INTO chains (workspace_id, chain_code, name)
@@ -115,6 +121,156 @@ async function insertLegacyPromotionRevision(workspaceId: string, userId: string
 }
 
 describe("immutable promotion store snapshots", () => {
+  it("appends a draft revision while preserving the previous revision and exact selections", async () => {
+    const panel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Append panel",
+      storeIds: [storeA1],
+      acknowledgeUnserviceable: false,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-001", {
+      panelRevisionId: panel.currentRevisionId,
+    }));
+    await engine.query("UPDATE stores SET is_active = false WHERE id = $1", [storeA1]);
+    const previous = (await engine.query(
+      `SELECT title, snapshot, content_hash, panel_revision_id, questionnaire_mode
+         FROM promotion_revisions WHERE id = $1`,
+      [created.revisionId],
+    )).rows[0];
+
+    const revised = await appendPromotionDraftRevision(db, userA, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Podzimní káva upravená",
+        productName: "Káva 250 g",
+        type: "CDU",
+        startDate: "2026-11-03",
+        endDate: "2026-11-16",
+      }));
+
+    expect(revised).toMatchObject({ revisionNo: 2, title: "Podzimní káva upravená" });
+    await expect(engine.query(
+      `SELECT title, snapshot, content_hash, panel_revision_id, questionnaire_mode
+         FROM promotion_revisions WHERE id = $1`,
+      [created.revisionId],
+    )).resolves.toMatchObject({ rows: [previous] });
+    const revisions = await engine.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM promotion_revisions WHERE promotion_id = $1",
+      [created.id],
+    );
+    expect(revisions.rows[0].count).toBe(2);
+    const current = await getPromotion(db, userA, created.id);
+    expect(current).toMatchObject({
+      revisionId: revised.revisionId,
+      revisionNo: 2,
+      panelRevisionId: panel.currentRevisionId,
+      questionnaireMode: "UNCONFIGURED",
+      storeSnapshot: [{ storeId: storeA1, storeCode: "00123", name: "Prodejna Praha", isActive: true }],
+    });
+  });
+
+  it("rejects stale concurrent submissions and leaves the winning revision current", async () => {
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-002"));
+    const input = promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      title: "První změna",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+    });
+    const first = await appendPromotionDraftRevision(db, userA, created.id, input);
+    await expect(appendPromotionDraftRevision(db, userA, created.id, input))
+      .rejects.toBeInstanceOf(PromotionConflictError);
+    const current = await getPromotion(db, userA, created.id);
+    expect(current?.revisionId).toBe(first.revisionId);
+    await expect(engine.query(
+      "SELECT count(*)::integer AS count FROM promotion_revisions WHERE promotion_id = $1",
+      [created.id],
+    )).resolves.toMatchObject({ rows: [{ count: 2 }] });
+  });
+
+  it("freezes a newly selected panel revision when the edit explicitly changes the selection", async () => {
+    const originalPanel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Original panel",
+      storeIds: [storeA1],
+      acknowledgeUnserviceable: false,
+    });
+    const selectedPanel = await createStorePanel(db, userA, {
+      workspaceId: workspaceA,
+      name: "Selected panel",
+      storeIds: [storeA2],
+      acknowledgeUnserviceable: true,
+    });
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-005", {
+      panelRevisionId: originalPanel.currentRevisionId,
+    }));
+    const revised = await appendPromotionDraftRevision(db, userA, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Změněný panel",
+        productName: "Káva 250 g",
+        type: "CDU",
+        startDate: "2026-11-02",
+        endDate: "2026-11-15",
+        panelRevisionId: selectedPanel.currentRevisionId,
+        acknowledgeUnserviceable: true,
+      }));
+
+    expect(revised.revisionNo).toBe(2);
+    await expect(getPromotion(db, userA, created.id)).resolves.toMatchObject({
+      panelRevisionId: selectedPanel.currentRevisionId,
+      storeSnapshot: [{ storeId: storeA2, storeCode: "00456", isServiceable: false }],
+    });
+    await expect(engine.query(
+      "SELECT panel_revision_id FROM promotion_revisions WHERE id = $1",
+      [created.revisionId],
+    )).resolves.toMatchObject({ rows: [{ panel_revision_id: originalPanel.currentRevisionId }] });
+  });
+
+  it("denies reader and cross-workspace draft edits", async () => {
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-003"));
+    const input = promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      title: "Nepovolená změna",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+    });
+    await expect(appendPromotionDraftRevision(db, readerA, created.id, input))
+      .rejects.toBeInstanceOf(PromotionForbiddenError);
+    await expect(appendPromotionDraftRevision(db, userB, created.id, input))
+      .rejects.toBeInstanceOf(WorkspaceAccessError);
+    await expect(engine.query(
+      "SELECT count(*)::integer AS count FROM promotion_revisions WHERE promotion_id = $1",
+      [created.id],
+    )).resolves.toMatchObject({ rows: [{ count: 1 }] });
+  });
+
+  it("rolls back an invalid panel selection without creating a revision", async () => {
+    const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-004"));
+    const input = promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      title: "Neplatný výběr",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+      panelRevisionId: randomUUID(),
+    });
+    await expect(appendPromotionDraftRevision(db, userA, created.id, input))
+      .rejects.toBeInstanceOf(WorkspaceAccessError);
+    await expect(engine.query(
+      `SELECT p.current_revision_id AS "currentRevisionId",
+              count(r.id)::integer AS count
+         FROM promotions p JOIN promotion_revisions r ON r.promotion_id = p.id
+        WHERE p.id = $1 GROUP BY p.current_revision_id`,
+      [created.id],
+    )).resolves.toMatchObject({ rows: [{ currentRevisionId: created.revisionId, count: 1 }] });
+  });
+
   it("captures exact panel members and the action-time active flag in JSON and normalized rows", async () => {
     const panel = await createStorePanel(db, userA, {
       workspaceId: workspaceA,

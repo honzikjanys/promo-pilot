@@ -5,6 +5,9 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
 import { getPromotion } from "@/lib/promotion-service";
+import { getEffectiveQuestionnaireMapping, listPublishedQuestionnaireOptions, promotionTypes } from "@/lib/questionnaire-service";
+import { listStorePanels } from "@/lib/store-panel-service";
+import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 
 export default async function PromotionDetailPage({
   params,
@@ -17,6 +20,33 @@ export default async function PromotionDetailPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const promotion = await getPromotion(database, session.user.id, id);
   if (!promotion) notFound();
+  const storePanels: PromotionFormPanel[] = [];
+  const questionnaireOptions = promotion.workspaceRole === "reader"
+    ? []
+    : await listPublishedQuestionnaireOptions(database, session.user.id, promotion.workspaceId);
+  const questionnaireMappings = promotion.workspaceRole === "reader"
+    ? []
+    : await Promise.all(promotionTypes.map((type) =>
+      getEffectiveQuestionnaireMapping(database, session.user.id, promotion.workspaceId, type)));
+  if (promotion.workspaceRole !== "reader") {
+    let page = 1;
+    while (true) {
+      const result = await listStorePanels(database, session.user.id, promotion.workspaceId, { page, pageSize: 100 });
+      storePanels.push(...result.panels.map((panel) => ({
+        revisionId: panel.currentRevision.id,
+        name: panel.currentRevision.name,
+        revisionNo: panel.currentRevision.revisionNo,
+        members: panel.currentRevision.members.map((member) => ({
+          storeCode: member.storeCode,
+          chainCode: member.chainCode,
+          name: member.name,
+          isServiceable: member.isServiceable,
+        })),
+      })));
+      if (!result.hasMore) break;
+      page += 1;
+    }
+  }
 
   return (
     <main className="app-shell">
@@ -93,7 +123,21 @@ export default async function PromotionDetailPage({
             </div>
           ) : null}
         </section>
-        <p className="muted detail-note">Uložený koncept tvoří neměnný snímek revize. Změny budou v další etapě vytvářet novou revizi.</p>
+        {promotion.workspaceRole === "reader" ? (
+          <p className="muted detail-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
+        ) : (
+          <section className="create-section">
+            <div className="section-heading"><p className="eyebrow">ÚPRAVA KONCEPTU</p><h2>Nová revize</h2></div>
+            <PromotionForm
+              workspaceId={promotion.workspaceId}
+              storePanels={storePanels}
+              questionnaireOptions={questionnaireOptions}
+              questionnaireMappings={questionnaireMappings}
+              initialPromotion={promotion}
+            />
+          </section>
+        )}
+        <p className="muted detail-note">Každá úprava vytváří novou neměnnou revizi konceptu.</p>
       </section>
     </main>
   );

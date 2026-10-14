@@ -17,9 +17,11 @@ import {
   updateQuestionnaireVersion,
 } from "@/lib/questionnaire-service";
 import {
+  appendPromotionDraftRevision,
   createPromotion,
   getPromotion,
   promotionInputSchema,
+  promotionRevisionInputSchema,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 
@@ -282,6 +284,63 @@ describe("immutable promotion questionnaire snapshots", () => {
     )).rejects.toThrow("published questionnaire versions are immutable");
     await expect(getPromotion(db, requester, created.id)).resolves.toMatchObject({
       questionnaireSnapshot: detail?.questionnaireSnapshot,
+    });
+  });
+
+  it("preserves the exact questionnaire version and snapshot when appending an edited draft", async () => {
+    const created = await createPromotion(db, requester, promotionInput("QSNAP-EDIT-001"));
+    const before = await getPromotion(db, requester, created.id);
+    const next = await appendPromotionDraftRevision(db, requester, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Upravený koncept",
+        productName: "Káva 250 g",
+        type: "CDU",
+        startDate: "2026-11-03",
+        endDate: "2026-11-16",
+      }));
+
+    const after = await getPromotion(db, requester, created.id);
+    expect(next.revisionNo).toBe(2);
+    expect(after).toMatchObject({
+      questionnaireMode: before?.questionnaireMode,
+      questionnaireTemplateId: before?.questionnaireTemplateId,
+      questionnaireVersionId: before?.questionnaireVersionId,
+      questionnaireSchemaVersion: before?.questionnaireSchemaVersion,
+      questionnaireContentHash: before?.questionnaireContentHash,
+      questionnaireSnapshot: before?.questionnaireSnapshot,
+    });
+    await expect(engine.query(
+      `SELECT questionnaire_template_version_id, questionnaire_content_hash, questionnaire_snapshot
+         FROM promotion_revisions WHERE id = $1`,
+      [created.revisionId],
+    )).resolves.toMatchObject({ rows: [{
+      questionnaire_template_version_id: before?.questionnaireVersionId,
+      questionnaire_content_hash: before?.questionnaireContentHash,
+      questionnaire_snapshot: before?.questionnaireSnapshot,
+    }] });
+  });
+
+  it("uses a new questionnaire selection only when the edit explicitly provides one", async () => {
+    const created = await createPromotion(db, requester, promotionInput("QSNAP-EDIT-002"));
+    const revised = await appendPromotionDraftRevision(db, requester, created.id,
+      promotionRevisionInputSchema.parse({
+        expectedVersion: 1,
+        title: "Bez dotazníku",
+        productName: "Káva 250 g",
+        type: "CDU",
+        startDate: "2026-11-02",
+        endDate: "2026-11-15",
+        questionnaire: { mode: "NONE" },
+      }));
+
+    expect(revised.revisionNo).toBe(2);
+    await expect(getPromotion(db, requester, created.id)).resolves.toMatchObject({
+      questionnaireMode: "NONE",
+      questionnaireTemplateId: null,
+      questionnaireVersionId: null,
+      questionnaireSnapshot: null,
+      questionnaireContentHash: null,
     });
   });
 

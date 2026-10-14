@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { selectPromotionPanelRevision } from "@/lib/promotion-form-state";
-import type { PromotionInput } from "@/lib/promotion-service";
+import type { PromotionDetail, PromotionInput } from "@/lib/promotion-service";
 import type {
   EffectiveQuestionnaireMapping,
   PublishedQuestionnaireOption,
@@ -14,6 +14,7 @@ interface Props {
   storePanels: PromotionFormPanel[];
   questionnaireOptions: PublishedQuestionnaireOption[];
   questionnaireMappings: EffectiveQuestionnaireMapping[];
+  initialPromotion?: PromotionDetail;
 }
 
 export interface PromotionFormPanel {
@@ -33,14 +34,16 @@ export function PromotionForm({
   storePanels,
   questionnaireOptions,
   questionnaireMappings,
+  initialPromotion,
 }: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [promotionType, setPromotionType] = useState<PromotionInput["type"]>("CDU");
-  const [questionnaireChoice, setQuestionnaireChoice] = useState("AUTO");
+  const [editing, setEditing] = useState(false);
+  const [promotionType, setPromotionType] = useState<PromotionInput["type"]>(initialPromotion?.type as PromotionInput["type"] ?? "CDU");
+  const [questionnaireChoice, setQuestionnaireChoice] = useState(initialPromotion ? "PRESERVE" : "AUTO");
   const [panelSelection, setPanelSelection] = useState({
-    panelRevisionId: "",
+    panelRevisionId: initialPromotion ? "PRESERVE" : "",
     acknowledgeUnserviceable: false,
   });
   const { panelRevisionId, acknowledgeUnserviceable } = panelSelection;
@@ -61,6 +64,7 @@ export function PromotionForm({
   const serviceableCount = (selectedPanel?.members.length ?? 0) - unserviceableCount;
 
   function questionnaireSubmission() {
+    if (questionnaireChoice === "PRESERVE") return undefined;
     if (questionnaireChoice === "AUTO") return { mode: "AUTO" };
     if (questionnaireChoice === "NONE") return { mode: "NONE" };
     return { mode: "TEMPLATE", templateVersionId: questionnaireChoice.slice("TEMPLATE:".length) };
@@ -72,28 +76,42 @@ export function PromotionForm({
     setError("");
     const formData = new FormData(event.currentTarget);
     try {
-      const response = await fetch("/api/v1/promotions", {
-        method: "POST",
+      const questionnaire = questionnaireSubmission();
+      const panelRevision = initialPromotion
+        ? panelRevisionId === "PRESERVE" ? undefined : panelRevisionId === "NONE" ? null : panelRevisionId
+        : formData.get("panelRevisionId") || undefined;
+      const response = await fetch(initialPromotion
+        ? `/api/v1/promotions/${initialPromotion.id}`
+        : "/api/v1/promotions", {
+        method: initialPromotion ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          workspaceId,
-          code: formData.get("code"),
+          ...(initialPromotion ? { expectedVersion: initialPromotion.revisionNo } : { workspaceId }),
+          ...(!initialPromotion ? { code: formData.get("code") } : {}),
           title: formData.get("title"),
           productName: formData.get("productName"),
           type: formData.get("type"),
           startDate: formData.get("startDate"),
           endDate: formData.get("endDate"),
-          panelRevisionId: formData.get("panelRevisionId") || undefined,
+          ...(panelRevision !== undefined ? { panelRevisionId: panelRevision } : {}),
           acknowledgeUnserviceable,
-          questionnaire: questionnaireSubmission(),
+          ...(questionnaire ? { questionnaire } : {}),
         }),
       });
       const result = await response.json();
       if (!response.ok) {
-        setError(result.error?.message ?? "Koncept se nepodařilo uložit.");
+        setError(result.error?.code === "REVISION_CONFLICT"
+          ? "Koncept mezitím změnil někdo jiný. Obnovte stránku a načtěte aktuální revizi."
+          : result.error?.message ?? "Koncept se nepodařilo uložit.");
         return;
       }
-      router.push(`/promotions/${result.promotion.id}`);
+      if (!initialPromotion) router.push(`/promotions/${result.promotion.id}`);
+      else {
+        setEditing(false);
+        setPromotionType(result.promotion.type as PromotionInput["type"]);
+        setQuestionnaireChoice("PRESERVE");
+        setPanelSelection({ panelRevisionId: "PRESERVE", acknowledgeUnserviceable: false });
+      }
       router.refresh();
     } catch {
       setError("Spojení se přerušilo. Zkontrolujte připojení a zkuste to znovu.");
@@ -102,13 +120,29 @@ export function PromotionForm({
     }
   }
 
+  function stopEditing() {
+    setError("");
+    setPromotionType(initialPromotion?.type as PromotionInput["type"] ?? "CDU");
+    setQuestionnaireChoice("PRESERVE");
+    setPanelSelection({ panelRevisionId: "PRESERVE", acknowledgeUnserviceable: false });
+    setEditing(false);
+  }
+
+  if (initialPromotion && !editing) {
+    return <button className="button button-primary" onClick={() => { stopEditing(); setEditing(true); }} type="button">
+      Upravit koncept
+    </button>;
+  }
+
   return (
     <form className="promotion-form" onSubmit={submit}>
       <div className="form-grid">
-        <label>Kód akce<input name="code" maxLength={80} required /></label>
-        <label>Název akce<input name="title" maxLength={200} required /></label>
+        {initialPromotion && <label>Kód akce<input value={initialPromotion.code} readOnly /></label>}
+        {!initialPromotion && <label>Kód akce<input name="code" maxLength={80} required />
+        </label>}
+        <label>Název akce<input name="title" defaultValue={initialPromotion?.title} maxLength={200} required /></label>
         <label className="form-wide">Produkt / skupina
-          <input name="productName" maxLength={300} required />
+          <input name="productName" defaultValue={initialPromotion?.productName} maxLength={300} required />
         </label>
         <label>Typ akce
           <select
@@ -125,6 +159,7 @@ export function PromotionForm({
         </label>
         <label className="form-wide">Dotazník
           <select value={questionnaireChoice} onChange={(event) => setQuestionnaireChoice(event.currentTarget.value)}>
+            {initialPromotion && <option value="PRESERVE">Ponechat aktuální snapshot</option>}
             <option value="AUTO">Použít výchozí</option>
             <option value="NONE">Bez dotazníku</option>
             {questionnaireOptions.map((option) => (
@@ -152,8 +187,8 @@ export function PromotionForm({
             <p className="questionnaire-warning" role="status">Vybraná verze již není dostupná. Zvolte jiný dotazník nebo výchozí nastavení.</p>
           ))}
         </div>
-        <label>Datum od<input name="startDate" type="date" required /></label>
-        <label>Datum do<input name="endDate" type="date" required /></label>
+        <label>Datum od<input name="startDate" type="date" defaultValue={initialPromotion?.startDate} required /></label>
+        <label>Datum do<input name="endDate" type="date" defaultValue={initialPromotion?.endDate} required /></label>
         <label className="form-wide">Panel prodejen
           <select
             name="panelRevisionId"
@@ -164,7 +199,9 @@ export function PromotionForm({
                 selectPromotionPanelRevision(current, selectedRevisionId));
             }}
           >
-            <option value="">Bez panelu</option>
+            {initialPromotion
+              ? <><option value="PRESERVE">Ponechat aktuální snapshot</option><option value="NONE">Bez panelu</option></>
+              : <option value="">Bez panelu</option>}
             {storePanels.map((panel) => (
               <option key={panel.revisionId} value={panel.revisionId}>
                 {panel.name} · revize {panel.revisionNo}
@@ -174,7 +211,9 @@ export function PromotionForm({
         </label>
       </div>
       <div className="promotion-panel-summary" aria-live="polite">
-        {selectedPanel ? (
+        {panelRevisionId === "PRESERVE" && initialPromotion ? (
+          <p>{initialPromotion.panelName ?? "Bez panelu"} · {initialPromotion.storeSnapshot.length} prodejen ve zmrazeném snapshotu</p>
+        ) : selectedPanel ? (
           <p>{selectedPanel.members.length} prodejen · {serviceableCount} servisovatelných · {unserviceableCount} neservisovatelných</p>
         ) : <p>Bez panelu · 0 prodejen</p>}
         {unserviceableCount > 0 && (
@@ -195,8 +234,9 @@ export function PromotionForm({
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="button button-primary" disabled={pending} type="submit">
-        {pending ? "Ukládám…" : "Uložit koncept"}
+        {pending ? "Ukládám…" : initialPromotion ? "Uložit novou revizi" : "Uložit koncept"}
       </button>
+      {initialPromotion && <button className="button" disabled={pending} onClick={stopEditing} type="button">Zrušit</button>}
     </form>
   );
 }

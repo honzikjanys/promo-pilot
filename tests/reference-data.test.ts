@@ -87,7 +87,7 @@ afterEach(async () => {
 });
 
 describe("tenant-scoped reference data", () => {
-  it("runs migrations 001 through 007 once without changing earlier migration history", async () => {
+  it("runs migrations 001 through 008 once without changing earlier migration history", async () => {
     const stageOne = await readFile(new URL("../migrations/001_stage1.sql", import.meta.url), "utf8");
     await applyMigrations(db, migrationDirectory);
     const records = await engine.query<{ name: string }>(
@@ -101,6 +101,7 @@ describe("tenant-scoped reference data", () => {
       "005_promotion_store_snapshots.sql",
       "006_questionnaires.sql",
       "007_promotion_questionnaire_snapshots.sql",
+      "008_preserve_promotion_store_snapshots.sql",
     ]);
     expect(await readFile(new URL("../migrations/001_stage1.sql", import.meta.url), "utf8")).toBe(stageOne);
     await expect(engine.query("SELECT id, workspace_id FROM stores")).resolves.toBeDefined();
