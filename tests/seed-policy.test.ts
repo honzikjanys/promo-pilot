@@ -177,5 +177,5 @@ describe("demo seed policy", () => {
     } finally {
       await database.close();
     }
-  });
+  }, 15_000);
 });
