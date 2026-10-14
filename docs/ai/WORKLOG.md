@@ -1,5 +1,14 @@
 # PromoPilot — worklog
 
+## Aktuální checkpoint — 2026-10-14
+- Questionnaire backend je v commitu `cd29e83`: migrace 006, scoped workspace/global template API, draft/publish versioning, immutable published versions, mapping precedence, explicit `NONE`, safe condition validation a idempotentní default seed. Tichá promoce zůstává bez předpokládaného mappingu. QUALITY review: bez nálezů.
+- Demo login byl opraven commitem `926162a`; po QUALITY review jsem spustil `npm run db:reset-demo-passwords` pouze proti potvrzené lokální loopback PromoPilot DB. Hashy obou rezervovaných demo účtů odpovídají lokálně nakonfigurovanému heslu; HTTP credentials callback vrátil 200, session vznikla, dashboard vrátil 200 a scoped API ukázalo dvě promo akce. Žádné heslo/hash/URL se nevypisovalo.
+- Běžný `db:seed` nadále nepřepisuje existující hesla. `db:reset-demo-passwords` je explicitní local-only operace; `.env` nebyl přidán do Git ani jeho obsah zveřejněn. Existující uživatelská změna `.env.example` je cizí/unrelated a zůstala mimo naše commity.
+- Izolovaný questionnaire PG17 smoke aplikoval migrace 001–006 a provedl seed dvakrát: 4 templates, 4 versions, 2 global mappings (CDU TEMPLATE, Info o letáku NONE), Tichá promo bez mappingu. Testovací volume bylo odstraněno.
+- `npm test`: 70/70; focused questionnaire 15/15 a reset 4/4. Typecheck/lint a izolovaný production webpack build prošly po questionnaire backendu.
+- Lokální uživatelská DB měla při diagnostice loginu jen migration record 001; byla změněna pouze hesla rezervovaných demo účtů. Migrace 002–006 ani questionnaire seed nebyly v uživatelské DB spuštěny.
+- AC02 a AC04 jsou částečné; promotion questionnaire snapshot, questionnaire UI/editor/preview a submit integration jsou další slice. AC17 zůstává částečné do approval/acceptance/material-change workflow. Bez push, produkčního nasazení nebo veřejné integrace.
+
 ## Zadání a akceptační kritéria
 - Autoritativní produktové zadání: `docs/ai/PROJECT.md`, verze 1.2, kapitoly 1–21. Samostatný `PromoPilot-Zadani-pro-AI-agenty.md` není v dostupném workspace.
 - Průběžná matice: `docs/ACCEPTANCE.md`, AC01–AC24 a AI-D01–AI-D08. Kritéria se označují jako ověřená pouze po konkrétním důkazu.
