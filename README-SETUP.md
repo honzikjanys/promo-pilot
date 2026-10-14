@@ -27,6 +27,10 @@ Demo e-maily jsou `kam@northstar.local` a `kam@morning.local`; oběma odpovídá
 
 Záloha čte pouze databázi lokální Compose služby `postgres`. Helper nepoužívá `npm`, nespouští službu, migraci ani seed. Zálohy mohou obsahovat citlivá lokální data; ukládej je chráněně. Složka `backups/` je ignorována Gitem.
 
+**Bezpečnost obnovy:** restore-check není sandbox. `pg_restore` běží jako nakonfigurovaný PostgreSQL superuser. Obnovuj pouze dumpy, které jsi sám vytvořil nebo jim plně důvěřuješ; tento postup nečiní škodlivé archivy bezpečnými. Obnova vždy používá novou náhodně pojmenovanou databázi a nikdy nemaže ani nepřepisuje existující databázi.
+
+Helper ověřuje endpoint právě zvoleného Docker CLI kontextu před jakýmkoli Compose příkazem. Přijímá pouze lokální Windows named pipe nebo lokální Unix socket; kontext zvolený přes `DOCKER_CONTEXT` je podporován jen tehdy, pokud jeho endpoint projde touto kontrolou. Jakékoli nastavené `DOCKER_HOST` helper odmítne, i kdyby ukazovalo na loopback; TCP endpointy nejsou podporovány. Vzdálený nebo nečitelný kontext skončí pevnou obecnou chybou bez výpisu endpointu.
+
 V kořeni repozitáře, když už lokální PostgreSQL běží:
 
 ```powershell

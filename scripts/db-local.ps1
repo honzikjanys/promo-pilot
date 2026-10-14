@@ -21,6 +21,36 @@ function Invoke-Compose {
   }
 }
 
+function Assert-LocalDockerEndpoint {
+  $errorMessage = "Pouze ověřené lokální Docker endpointy jsou podporovány."
+
+  if (Test-Path Env:DOCKER_HOST) {
+    throw $errorMessage
+  }
+
+  try {
+    $context = & docker context show 2>$null
+    if ($LASTEXITCODE -ne 0 -or @($context).Count -ne 1) {
+      throw $errorMessage
+    }
+    $context = ([string]$context).Trim()
+    if (-not $context) {
+      throw $errorMessage
+    }
+
+    $endpoint = & docker context inspect --format '{{.Endpoints.docker.Host}}' $context 2>$null
+    if ($LASTEXITCODE -ne 0 -or @($endpoint).Count -ne 1) {
+      throw $errorMessage
+    }
+    $endpoint = ([string]$endpoint).Trim()
+    if ($endpoint -notmatch '^(npipe:////\./pipe/[A-Za-z0-9._-]+|unix:///[^?#\s]+)$') {
+      throw $errorMessage
+    }
+  } catch {
+    throw $errorMessage
+  }
+}
+
 function Remove-ContainerTempFile {
   param([string]$Path)
 
@@ -30,6 +60,8 @@ function Remove-ContainerTempFile {
     Write-Warning "Dočasný soubor v kontejneru se nepodařilo uklidit."
   }
 }
+
+Assert-LocalDockerEndpoint
 
 $containerId = & docker compose ps -q postgres
 if ($LASTEXITCODE -ne 0) {
@@ -45,21 +77,35 @@ if ($Action -eq "backup") {
   [void][System.IO.Directory]::CreateDirectory($backupDirectory)
   $fileName = "promopilot-{0}-{1}.dump" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([guid]::NewGuid().ToString("N"))
   $destination = Join-Path $backupDirectory $fileName
+  $partialDestination = "$destination.partial"
   $containerFile = "/tmp/promopilot-backup-$([guid]::NewGuid().ToString('N')).dump"
+  $containerCheckFile = "/tmp/promopilot-backup-check-$([guid]::NewGuid().ToString('N')).dump"
   $dumpCommand = 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h 127.0.0.1 -U promopilot -d promopilot -Fc -f ' + $containerFile
 
   try {
     Invoke-Compose -Arguments @("exec", "-T", "postgres", "sh", "-c", $dumpCommand)
-    & docker cp ("{0}:{1}" -f $containerId, $containerFile) $destination
+    & docker cp ("{0}:{1}" -f $containerId, $containerFile) $partialDestination
     if ($LASTEXITCODE -ne 0) {
       throw "Kopírování dumpu z kontejneru selhalo."
     }
-    if (-not (Test-Path -LiteralPath $destination -PathType Leaf) -or (Get-Item -LiteralPath $destination).Length -eq 0) {
+    if (-not (Test-Path -LiteralPath $partialDestination -PathType Leaf) -or (Get-Item -LiteralPath $partialDestination).Length -eq 0) {
       throw "Dump chybí nebo je prázdný."
     }
+    & docker cp $partialDestination ("{0}:{1}" -f $containerId, $containerCheckFile)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Kontrolní kopie dumpu do kontejneru selhala."
+    }
+    Invoke-Compose -Arguments @("exec", "-T", "postgres", "pg_restore", "--list", $containerCheckFile) | Out-Null
+    [System.IO.File]::Move($partialDestination, $destination)
     Write-Output "Záloha vytvořena: $destination"
+  } catch {
+    if (Test-Path -LiteralPath $partialDestination) {
+      Remove-Item -LiteralPath $partialDestination -Force -ErrorAction SilentlyContinue
+    }
+    throw
   } finally {
     Remove-ContainerTempFile -Path $containerFile
+    Remove-ContainerTempFile -Path $containerCheckFile
   }
   return
 }
@@ -71,6 +117,8 @@ $resolvedDump = (Resolve-Path -LiteralPath $DumpPath).Path
 if (-not (Test-Path -LiteralPath $resolvedDump -PathType Leaf)) {
   throw "Dump nebyl nalezen: $DumpPath"
 }
+
+Write-Warning "Restore-check není sandbox. pg_restore běží jako nakonfigurovaný PostgreSQL superuser; obnovuj pouze dumpy, které jsi vytvořil nebo jim plně důvěřuješ. Tento helper nečiní škodlivé dumpy bezpečnými."
 
 $databaseName = "promopilot_restore_check_$([guid]::NewGuid().ToString('N').Substring(0, 12))"
 $containerFile = "/tmp/promopilot-restore-$([guid]::NewGuid().ToString('N')).dump"
