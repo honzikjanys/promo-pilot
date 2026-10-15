@@ -773,6 +773,18 @@ describe("agency membership and exact-revision acceptance", () => {
     })).resolves.toMatchObject({ status: "ACCEPTED", version: 3 });
   });
 
+  it("rejects a pre-populated accepted revision pointer on promotion insert", async () => {
+    await expect(engine.query(
+      `INSERT INTO promotions (workspace_id, promotion_code, created_by, accepted_revision_id)
+       VALUES ($1, 'FORGED-ACCEPTED', $2, $3)`,
+      [workspace, requester, crypto.randomUUID()],
+    )).rejects.toThrow("exact approved agency acceptance");
+    await expect(engine.query(
+      "SELECT id FROM promotions WHERE workspace_id = $1 AND promotion_code = 'FORGED-ACCEPTED'",
+      [workspace],
+    )).resolves.toMatchObject({ rows: [] });
+  });
+
   it("preserves the previous effective revision through a newer draft and replaces it only after exact acceptance", async () => {
     const promotion = await createTestPromotion();
     await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
@@ -808,6 +820,14 @@ describe("agency membership and exact-revision acceptance", () => {
     )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: first.revisionId }] });
     await decideAgencyAcceptance(db, agencyCoordinator, secondAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
     await decideAgencyAcceptance(db, agencyCoordinator, secondAcceptance.rows[0].id, { expectedVersion: 2, status: "ACCEPTED" });
+    await expect(engine.query(
+      "UPDATE promotions SET accepted_revision_id = $1 WHERE id = $2",
+      [second.revisionId, promotion.id],
+    )).resolves.toBeDefined();
+    await expect(engine.query(
+      "UPDATE promotions SET accepted_revision_id = $1 WHERE id = $2",
+      [first.revisionId, promotion.id],
+    )).rejects.toThrow("cannot move backwards");
     await expect(engine.query<{ acceptedRevisionId: string }>(
       "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
     )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });

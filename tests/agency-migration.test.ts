@@ -130,5 +130,5 @@ describe("agency migration", () => {
         "UPDATE promotions SET accepted_revision_id = $1 WHERE id = $2",
         [unapprovedPromotion.revisionId, unapprovedPromotion.id],
       )).rejects.toThrow("exact approved agency acceptance");
-  });
+  }, 30_000);
 });

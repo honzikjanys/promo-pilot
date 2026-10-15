@@ -121,7 +121,10 @@ DECLARE
   current_revision_no integer;
   candidate_revision_no integer;
 BEGIN
-  IF NEW.accepted_revision_id IS NOT DISTINCT FROM OLD.accepted_revision_id THEN
+  IF TG_OP = 'INSERT' AND NEW.accepted_revision_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.accepted_revision_id IS NOT DISTINCT FROM OLD.accepted_revision_id THEN
     RETURN NEW;
   END IF;
   IF NEW.accepted_revision_id IS NULL OR NOT EXISTS (
@@ -139,7 +142,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'accepted revision requires exact approved agency acceptance';
   END IF;
-  IF OLD.accepted_revision_id IS NOT NULL THEN
+  IF TG_OP = 'UPDATE' AND OLD.accepted_revision_id IS NOT NULL THEN
     SELECT revision_no INTO current_revision_no
       FROM promotion_revisions WHERE id = OLD.accepted_revision_id;
     SELECT revision_no INTO candidate_revision_no
@@ -153,7 +156,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER promotions_accepted_revision_guard
-  BEFORE UPDATE OF accepted_revision_id ON promotions
+  BEFORE INSERT OR UPDATE OF accepted_revision_id ON promotions
   FOR EACH ROW EXECUTE FUNCTION guard_promotion_accepted_revision();
 
 INSERT INTO agency_acceptances (workspace_id, promotion_id, revision_id)
