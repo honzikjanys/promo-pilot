@@ -5,7 +5,23 @@ import type { Database, Queryable } from "@/lib/db-types";
 import { applyMigrations } from "../scripts/migrate";
 import { createChain, createStore, storeInputSchema, WorkspaceForbiddenError } from "@/lib/reference-data-service";
 import { createStorePanel, StorePanelForbiddenError } from "@/lib/store-panel-service";
-import { createPromotion, promotionInputSchema, WorkspaceAccessError } from "@/lib/promotion-service";
+import {
+  appendPromotionDraftRevision,
+  createPromotion,
+  promotionInputSchema,
+  promotionRevisionInputSchema,
+  WorkspaceAccessError,
+} from "@/lib/promotion-service";
+import {
+  AgencyConflictError,
+  AgencyForbiddenError,
+  AgencyNotFoundError,
+  AgencyValidationError,
+  assignAgencyCoordinator,
+  decideAgencyAcceptance,
+  listAgencyAssignments,
+  listAssignedAgencyAcceptances,
+} from "@/lib/agency-service";
 import {
   ApprovalConflictError,
   ApprovalForbiddenError,
@@ -28,6 +44,9 @@ let approverA: string;
 let approverB: string;
 let reader: string;
 let foreignRequester: string;
+let agencyAdmin: string;
+let agencyCoordinator: string;
+let unassignedCoordinator: string;
 let workspace: string;
 let foreignWorkspace: string;
 let chainId: string;
@@ -59,9 +78,18 @@ beforeEach(async () => {
             ('approval-a@example.test', 'synthetic', 'Schvalovatel A'),
             ('approval-b@example.test', 'synthetic', 'Schvalovatel B'),
             ('approval-reader@example.test', 'synthetic', 'Čtenář'),
-            ('approval-foreign@example.test', 'synthetic', 'Cizí zadavatel') RETURNING id`,
+            ('approval-foreign@example.test', 'synthetic', 'Cizí zadavatel'),
+            ('agency-admin@example.test', 'synthetic', 'Správce agentury'),
+            ('agency-coordinator@example.test', 'synthetic', 'Koordinátor agentury'),
+            ('agency-unassigned@example.test', 'synthetic', 'Nepřiřazený koordinátor') RETURNING id`,
   );
-  [admin, requester, approverA, approverB, reader, foreignRequester] = users.rows.map((user) => user.id);
+  [admin, requester, approverA, approverB, reader, foreignRequester, agencyAdmin, agencyCoordinator, unassignedCoordinator]
+    = users.rows.map((user) => user.id);
+  await engine.query(
+    `INSERT INTO agency_memberships (user_id, role)
+     VALUES ($1, 'agency_admin'), ($2, 'agency_coordinator'), ($3, 'agency_coordinator')`,
+    [agencyAdmin, agencyCoordinator, unassignedCoordinator],
+  );
   const organizations = await engine.query<{ id: string }>(
     "INSERT INTO organizations (name) VALUES ('Approval workspace'), ('Foreign workspace') RETURNING id",
   );
@@ -155,7 +183,42 @@ async function submit(promotionId: string) {
   return submitPromotionForApproval(db, requester, promotionId, 1);
 }
 
+async function approvePromotion(promotionId: string) {
+  const submitted = await submit(promotionId);
+  await decideApprovalRequest(db, approverA, submitted.requestId, { expectedVersion: 1, decision: "APPROVE" });
+  const acceptance = await engine.query<{ id: string }>(
+    "SELECT id FROM agency_acceptances WHERE revision_id = $1", [submitted.revisionId],
+  );
+  return { ...submitted, acceptanceId: acceptance.rows[0].id };
+}
+
 describe("client approval workflow", () => {
+  it("creates one NOT_SENT agency acceptance atomically when the exact revision is finally approved", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const submitted = await submit(promotion.id);
+    await expect(engine.query(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [submitted.revisionId],
+    )).resolves.toMatchObject({ rows: [] });
+
+    await decideApprovalRequest(db, approverA, submitted.requestId, {
+      expectedVersion: 1,
+      decision: "APPROVE",
+    });
+
+    const acceptance = await engine.query<{ id: string; status: string; version: number }>(
+      `SELECT id, status, version FROM agency_acceptances WHERE revision_id = $1`,
+      [submitted.revisionId],
+    );
+    expect(acceptance.rows).toHaveLength(1);
+    expect(acceptance.rows[0]).toMatchObject({ status: "NOT_SENT", version: 1 });
+    await expect(engine.query(
+      `SELECT to_status, actor_role FROM agency_acceptance_events
+        WHERE acceptance_id = $1 AND version = 1`,
+      [acceptance.rows[0].id],
+    )).resolves.toMatchObject({ rows: [{ to_status: "NOT_SENT", actor_role: "SYSTEM" }] });
+  });
+
   it("keeps the approver role read-only outside assigned approval decisions", async () => {
     await expect(createChain(db, approverA, {
       workspaceId: workspace,
@@ -549,5 +612,288 @@ describe("client approval workflow", () => {
     await expect(engine.query<{ current_revision_id: string }>(
       "SELECT current_revision_id FROM promotions WHERE id = $1", [promotion.id],
     )).resolves.toMatchObject({ rows: [{ current_revision_id: promotion.revisionId }] });
+  });
+});
+
+describe("agency membership and exact-revision acceptance", () => {
+  it("lets only agency admins assign existing users without adding client workspace membership", async () => {
+    await expect(assignAgencyCoordinator(db, agencyCoordinator, {
+      email: "agency-unassigned@example.test",
+      workspaceSlug: "approval-client-a",
+    })).rejects.toBeInstanceOf(AgencyForbiddenError);
+    await expect(listAgencyAssignments(db, agencyCoordinator)).rejects.toBeInstanceOf(AgencyForbiddenError);
+    await expect(assignAgencyCoordinator(db, agencyAdmin, {
+      email: "missing@example.test",
+      workspaceSlug: "approval-client-a",
+    })).rejects.toBeInstanceOf(AgencyNotFoundError);
+
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await expect(engine.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM memberships WHERE user_id = $1", [agencyCoordinator],
+    )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+    await expect(listAgencyAssignments(db, agencyAdmin)).resolves.toHaveLength(1);
+    await expect(listAssignedAgencyAcceptances(db, agencyAdmin)).rejects.toBeInstanceOf(AgencyForbiddenError);
+  });
+
+  it("does not assign an ambiguous case-insensitive email to an arbitrary account", async () => {
+    const duplicate = await engine.query<{ id: string }>(
+      `INSERT INTO users (email, password_hash, display_name)
+       VALUES ('AGENCY-COORDINATOR@example.test', 'synthetic', 'Duplicitní účet') RETURNING id`,
+    );
+    await expect(assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    })).rejects.toBeInstanceOf(AgencyNotFoundError);
+    await expect(engine.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM agency_workspace_assignments
+        WHERE workspace_id = $1 AND coordinator_user_id = ANY($2::uuid[])`,
+      [workspace, [agencyCoordinator, duplicate.rows[0].id]],
+    )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+    await expect(engine.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM agency_memberships WHERE user_id = $1", [duplicate.rows[0].id],
+    )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+  });
+
+  it("does not disclose unassigned or foreign-workspace acceptances", async () => {
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-unassigned@example.test",
+      workspaceSlug: "approval-client-b",
+    });
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    await approvePromotion(promotion.id);
+
+    await expect(listAssignedAgencyAcceptances(db, agencyCoordinator)).resolves.toHaveLength(1);
+    await expect(listAssignedAgencyAcceptances(db, unassignedCoordinator)).resolves.toHaveLength(0);
+    await expect(listAssignedAgencyAcceptances(db, requester)).rejects.toBeInstanceOf(AgencyNotFoundError);
+  });
+
+  it("requires a received exact approved revision, reasons, coordinator assignment, and current version", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const approved = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await expect(engine.query(
+      "UPDATE promotions SET accepted_revision_id = $1 WHERE id = $2",
+      [approved.revisionId, promotion.id],
+    )).rejects.toThrow("exact approved agency acceptance");
+
+    await expect(decideAgencyAcceptance(db, requester, approved.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    })).rejects.toBeInstanceOf(AgencyNotFoundError);
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "ACCEPTED",
+    })).rejects.toBeInstanceOf(AgencyValidationError);
+    await expect(engine.query<{ status: string; version: number; eventCount: number }>(
+      `SELECT acceptance.status, acceptance.version,
+              (SELECT count(*)::int FROM agency_acceptance_events event
+                WHERE event.acceptance_id = acceptance.id) AS "eventCount"
+         FROM agency_acceptances acceptance WHERE acceptance.id = $1`, [approved.acceptanceId],
+    )).resolves.toMatchObject({ rows: [{ status: "NOT_SENT", version: 1, eventCount: 1 }] });
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "NEEDS_INFORMATION",
+    })).rejects.toBeInstanceOf(AgencyValidationError);
+
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    })).resolves.toMatchObject({ status: "RECEIVED", version: 2 });
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "ACCEPTED",
+    })).rejects.toBeInstanceOf(AgencyConflictError);
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 2, status: "NEEDS_INFORMATION", reason: "Chybí potvrzený termín.",
+    })).resolves.toMatchObject({ status: "NEEDS_INFORMATION", version: 3 });
+    await expect(engine.query<{ acceptedRevisionId: string | null }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: null }] });
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 3, status: "RECEIVED",
+    })).resolves.toMatchObject({ status: "RECEIVED", version: 4 });
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 4, status: "ACCEPTED",
+    })).resolves.toMatchObject({ status: "ACCEPTED", version: 5 });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: approved.revisionId }] });
+  });
+
+  it("requires audit events and the exact accepted pointer at commit", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const approved = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+
+    await engine.query("BEGIN");
+    await engine.query(
+      `UPDATE agency_acceptances SET status = 'RECEIVED', version = version + 1
+        WHERE id = $1`, [approved.acceptanceId],
+    );
+    await engine.query(
+      `INSERT INTO agency_acceptance_events
+         (acceptance_id, workspace_id, version, from_status, to_status, actor_role)
+       VALUES ($1, $2, 2, 'NOT_SENT', 'RECEIVED', 'SYSTEM')`,
+      [approved.acceptanceId, workspace],
+    );
+    await expect(engine.query("COMMIT")).rejects.toThrow("assigned coordinator audit event");
+    await engine.query("ROLLBACK");
+
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    })).resolves.toMatchObject({ status: "RECEIVED", version: 2 });
+
+    await engine.query("BEGIN");
+    await engine.query(
+      `UPDATE agency_acceptances SET status = 'ACCEPTED', version = version + 1
+        WHERE id = $1`, [approved.acceptanceId],
+    );
+    await engine.query(
+      `INSERT INTO agency_acceptance_events
+         (acceptance_id, workspace_id, version, from_status, to_status, actor_id, actor_role)
+       VALUES ($1, $2, 3, 'RECEIVED', 'ACCEPTED', $3, 'agency_coordinator')`,
+      [approved.acceptanceId, workspace, agencyCoordinator],
+    );
+    await expect(engine.query("COMMIT")).rejects.toThrow("exact promotion revision pointer");
+    await engine.query("ROLLBACK");
+
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    })).resolves.toMatchObject({ status: "ACCEPTED", version: 3 });
+  });
+
+  it("preserves the previous effective revision through a newer draft and replaces it only after exact acceptance", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const first = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, first.acceptanceId, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, first.acceptanceId, { expectedVersion: 2, status: "ACCEPTED" });
+
+    const draft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      title: "Podzimní promoce - změna",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-03",
+      endDate: "2026-11-16",
+      questionnaire: { mode: "NONE" },
+    }));
+    await expect(engine.query<{ currentRevisionId: string; acceptedRevisionId: string }>(
+      `SELECT current_revision_id AS "currentRevisionId", accepted_revision_id AS "acceptedRevisionId"
+         FROM promotions WHERE id = $1`, [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ currentRevisionId: draft.revisionId, acceptedRevisionId: first.revisionId }] });
+
+    const second = await submitPromotionForApproval(db, requester, promotion.id, 2);
+    await decideApprovalRequest(db, approverA, second.requestId, { expectedVersion: 1, decision: "APPROVE" });
+    const secondAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [second.revisionId],
+    );
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: first.revisionId }] });
+    await decideAgencyAcceptance(db, agencyCoordinator, secondAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, secondAcceptance.rows[0].id, { expectedVersion: 2, status: "ACCEPTED" });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });
+
+    const thirdDraft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 2,
+      title: "Třetí revize",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-04",
+      endDate: "2026-11-17",
+      questionnaire: { mode: "NONE" },
+    }));
+    const thirdRequest = await submitPromotionForApproval(db, requester, promotion.id, 3);
+    await decideApprovalRequest(db, approverA, thirdRequest.requestId, { expectedVersion: 1, decision: "APPROVE" });
+    const thirdAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [thirdDraft.revisionId],
+    );
+    await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, {
+      expectedVersion: 2, status: "NEEDS_INFORMATION", reason: "Je třeba upřesnit termín.",
+    });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });
+    await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, { expectedVersion: 3, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, {
+      expectedVersion: 4, status: "DECLINED", reason: "Zadání nelze realizovat.",
+    });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });
+  });
+
+  it("rejects cross-tenant revision pointers and mutation of append-only agency history", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const approved = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await expect(engine.query(
+      `INSERT INTO agency_acceptances (workspace_id, promotion_id, revision_id)
+       VALUES ($1, $2, $3)`, [foreignWorkspace, promotion.id, approved.revisionId],
+    )).rejects.toThrow();
+    await decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, { expectedVersion: 2, status: "ACCEPTED" });
+    const history = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptance_events WHERE acceptance_id = $1 AND version = 2", [approved.acceptanceId],
+    );
+    await expect(engine.query(
+      "UPDATE agency_acceptance_events SET reason = 'rewrite' WHERE id = $1", [history.rows[0].id],
+    )).rejects.toThrow("append-only");
+  });
+
+  it("does not let a late acceptance of an older revision replace a newer accepted revision", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const older = await approvePromotion(promotion.id);
+    const newerDraft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      title: "Novější revize",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-03",
+      endDate: "2026-11-16",
+      questionnaire: { mode: "NONE" },
+    }));
+    const newerRequest = await submitPromotionForApproval(db, requester, promotion.id, 2);
+    await decideApprovalRequest(db, approverA, newerRequest.requestId, { expectedVersion: 1, decision: "APPROVE" });
+    const newerAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [newerDraft.revisionId],
+    );
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, newerAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, newerAcceptance.rows[0].id, { expectedVersion: 2, status: "ACCEPTED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, older.acceptanceId, { expectedVersion: 1, status: "RECEIVED" });
+    await expect(decideAgencyAcceptance(db, agencyCoordinator, older.acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    })).rejects.toThrow("Starší revize");
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: newerDraft.revisionId }] });
   });
 });

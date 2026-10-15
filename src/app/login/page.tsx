@@ -12,7 +12,7 @@ export default async function LoginPage() {
         <Link className="wordmark" href="/">Promo<span>Pilot</span></Link>
         <p className="eyebrow">PRACOVNÍ PROSTORY PRO PROMO AKCE</p>
         <h1 id="login-title">Přihlášení</h1>
-        <p className="muted">Použijte přidělený účet svého klientského prostoru.</p>
+        <p className="muted">Použijte účet, který vám přidělil správce.</p>
         <LoginForm />
       </section>
     </main>

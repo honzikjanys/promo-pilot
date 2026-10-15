@@ -319,6 +319,39 @@ input:hover, select:hover { border-color: #829693; }
 .questionnaire-preview-required.has-missing { color: var(--danger); }
 .questionnaire-preview-empty { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 .read-only-note { font-size: 13px; }
+.agency-portal, .agency-admin { display: grid; gap: 20px; }
+.agency-acceptance-list, .agency-assignment-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.agency-acceptance { display: grid; gap: 18px; padding: 22px 0; border-bottom: 1px solid var(--line); }
+.agency-acceptance-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.agency-acceptance-heading h2 { overflow-wrap: anywhere; }
+.agency-acceptance-heading .eyebrow { overflow-wrap: anywhere; }
+.agency-status-not_sent, .agency-status-needs_information { color: #704a13; background: var(--amber-wash); }
+.agency-status-received { color: #174e62; background: #e1edf1; }
+.agency-status-accepted { color: #235a43; background: #e1f0e8; }
+.agency-status-declined { color: #7a3e34; background: #f4e5e1; }
+.agency-revision-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; border-top: 1px solid var(--line); }
+.agency-revision-facts > div { min-width: 0; padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line); }
+.agency-revision-facts dt { margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.agency-revision-facts dd { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.agency-revision-scope h3 { margin: 0 0 8px; font-size: 14px; }
+.agency-revision-scope ul { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.agency-revision-scope li { display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(100px, .6fr); gap: 12px; padding: 9px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.agency-revision-scope li span { color: var(--muted); overflow-wrap: anywhere; }
+.agency-snapshot-details summary { width: fit-content; color: var(--blue-deep); cursor: pointer; font-size: 13px; font-weight: 700; }
+.agency-snapshot-details pre { max-height: 420px; overflow: auto; padding: 12px; color: var(--ink); background: #edf2ee; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agency-history { display: grid; gap: 5px; margin: 0; padding-left: 20px; font-size: 12px; }
+.agency-history li { display: flex; flex-wrap: wrap; gap: 7px 14px; }
+.agency-history li span:not(:first-child) { color: var(--muted); }
+.agency-decision-form, .agency-assignment-form { display: grid; grid-template-columns: minmax(180px, .7fr) minmax(220px, 1.3fr) auto; gap: 14px; align-items: end; padding-top: 16px; border-top: 1px solid var(--line); }
+.agency-decision-form > label:nth-child(2) { grid-column: 1 / -1; }
+.agency-decision-form textarea { min-height: 76px; padding: 9px 11px; color: var(--ink); background: var(--surface); border: 1px solid #bac6c3; border-radius: 3px; font: inherit; resize: vertical; }
+.agency-decision-form textarea:focus-visible { outline: 3px solid #e4ad4f; outline-offset: 2px; }
+.agency-decision-form .button { grid-column: 1 / -1; }
+.agency-admin-note { max-width: 820px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.agency-assignment-form { grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) auto; padding: 18px 0; }
+.agency-assignment-list li { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) auto; align-items: center; gap: 16px; padding: 14px 8px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.48); }
+.agency-assignment-list li > div { display: grid; gap: 4px; min-width: 0; }
+.agency-assignment-list li span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
   h1 { font-size: 30px; }
@@ -338,6 +371,9 @@ input:hover, select:hover { border-color: #829693; }
   .questionnaire-editor-grid { grid-template-columns: minmax(0, 1fr); }
   .questionnaire-preview { position: static; }
   .questionnaire-detail { padding-top: 16px; }
+  .agency-decision-form, .agency-assignment-form { grid-template-columns: minmax(0, 1fr); }
+  .agency-assignment-list li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .agency-assignment-list li button { grid-column: 1 / -1; justify-self: start; }
 }
 
 @media (max-width: 480px) {
@@ -379,4 +415,9 @@ input:hover, select:hover { border-color: #829693; }
   .promotion-history-stores { grid-template-columns: minmax(0, 1fr); }
   .promotion-history-pagination { flex-wrap: wrap; }
   .login-panel { padding: 28px 22px; }
+  .agency-acceptance-heading { flex-direction: column; }
+  .agency-revision-facts { grid-template-columns: minmax(0, 1fr); }
+  .agency-revision-scope li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .agency-assignment-list li { grid-template-columns: minmax(0, 1fr); }
+  .agency-assignment-list li button { grid-column: auto; }
 }

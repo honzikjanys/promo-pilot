@@ -15,7 +15,8 @@
     "db:migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
     "db:seed": "node --env-file-if-exists=.env --import tsx scripts/seed.ts",
     "db:reset-demo-passwords": "node --env-file-if-exists=.env --import tsx scripts/reset-demo-passwords.ts",
-    "db:seed-questionnaires": "node --env-file-if-exists=.env --import tsx scripts/seed-questionnaires.ts"
+    "db:seed-questionnaires": "node --env-file-if-exists=.env --import tsx scripts/seed-questionnaires.ts",
+    "db:bootstrap-agency-admin": "node --env-file-if-exists=.env --import tsx scripts/bootstrap-agency-admin.ts"
   },
   "dependencies": {
     "bcryptjs": "3.0.3",

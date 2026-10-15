@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 import { SignOutButton } from "@/app/sign-out-button";
+import { getAgencyRole } from "@/lib/agency-service";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
 import { listPromotions, listWorkspaces } from "@/lib/promotion-service";
@@ -20,7 +21,9 @@ export default async function HomePage({
 }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
+  const agencyRole = await getAgencyRole(database, session.user.id);
   const workspaces = await listWorkspaces(database, session.user.id);
+  if (workspaces.length === 0 && agencyRole) redirect(agencyRole === "agency_admin" ? "/agency/admin" : "/agency");
   const requested = (await searchParams).workspace;
   const workspace = workspaces.find((item) => item.id === requested) ?? workspaces[0];
   const promotions = workspace
@@ -82,6 +85,7 @@ export default async function HomePage({
             <section className="page-heading">
               <div><p className="eyebrow">PLÁNOVÁNÍ</p><h1>Promo akce</h1></div>
               <div className="heading-actions">
+                {agencyRole && <Link className="back-link questionnaire-home-link" href={agencyRole === "agency_admin" ? "/agency/admin" : "/agency"}>Agenturní portál</Link>}
                 <Link className="back-link questionnaire-home-link" href={`/questionnaires?workspace=${workspace.id}`}>Dotazníky</Link>
                 <Link className="back-link" href={`/stores?workspace=${workspace.id}`}>Řetězce a prodejny</Link>
                 <span className="count-label">{promotions.length} {promotions.length === 1 ? "koncept" : "konceptů"}</span>

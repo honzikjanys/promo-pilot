@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import type { Database } from "@/lib/db-types";
 
-const migrationNames = [
+export const migrationNames = [
   "001_stage1.sql",
   "002_store_reference_data.sql",
   "003_store_panels.sql",
@@ -14,11 +14,13 @@ const migrationNames = [
   "007_promotion_questionnaire_snapshots.sql",
   "008_preserve_promotion_store_snapshots.sql",
   "009_client_approval_workflow.sql",
+  "010_agency_acceptance.sql",
 ];
 
 export async function applyMigrations(
   database: Database,
   migrationsDirectory = resolve("migrations"),
+  selectedMigrations: readonly string[] = migrationNames,
 ): Promise<void> {
   await database.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -27,7 +29,7 @@ export async function applyMigrations(
     )
   `);
 
-  for (const migrationName of migrationNames) {
+  for (const migrationName of selectedMigrations) {
     const alreadyApplied = await database.query(
       "SELECT 1 FROM schema_migrations WHERE name = $1",
       [migrationName],

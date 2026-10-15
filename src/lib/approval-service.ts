@@ -717,6 +717,21 @@ export async function decideApprovalRequest(
         WHERE id = $2`,
       [now, requestId],
     );
+    const acceptance = await client.query<{ id: string; workspaceId: string }>(
+      `INSERT INTO agency_acceptances (workspace_id, promotion_id, revision_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (revision_id) DO NOTHING
+       RETURNING id, workspace_id AS "workspaceId"`,
+      [request.workspaceId, request.promotionId, request.revisionId],
+    );
+    if (acceptance.rows[0]) {
+      await client.query(
+        `INSERT INTO agency_acceptance_events
+           (acceptance_id, workspace_id, version, from_status, to_status, actor_role)
+         VALUES ($1, $2, 1, NULL, 'NOT_SENT', 'SYSTEM')`,
+        [acceptance.rows[0].id, acceptance.rows[0].workspaceId],
+      );
+    }
     await client.query("COMMIT");
     return { status: "APPROVED", version: request.version + 1 };
   } catch (error) {
