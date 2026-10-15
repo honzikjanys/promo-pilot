@@ -586,6 +586,8 @@ export async function decideApprovalRequest(
       revisionNo: number;
       title: string;
       productName: string;
+      revisionOperation: "CREATE" | "CHANGE" | "CANCEL";
+      changeReason: string | null;
       status: ApprovalRequestSummary["status"];
       currentStep: number;
       version: number;
@@ -596,6 +598,8 @@ export async function decideApprovalRequest(
       `SELECT request.workspace_id AS "workspaceId", request.promotion_id AS "promotionId",
               request.revision_id AS "revisionId", revision.revision_no AS "revisionNo",
               revision.title, revision.product_name AS "productName",
+              revision.revision_operation AS "revisionOperation",
+              revision.change_reason AS "changeReason",
               revision.start_date::text AS "startDate", revision.end_date::text AS "endDate",
               request.status, request.current_step AS "currentStep", request.version,
               request.promotion_type AS "promotionType"
@@ -661,6 +665,7 @@ export async function decideApprovalRequest(
       if (parsed.data.decision === "RETURN") {
         const draftInput = promotionRevisionInputSchema.parse({
           expectedVersion: request.revisionNo,
+          changeReason: parsed.data.reason,
           title: request.title,
           productName: request.productName,
           type: request.promotionType,
@@ -669,6 +674,7 @@ export async function decideApprovalRequest(
         });
         newDraft = await appendPromotionDraftRevisionWithinTransaction(
           client, requestAccess.requestedBy, request.promotionId, draftInput, true,
+          parsed.data.reason,
         );
       }
       await client.query("COMMIT");

@@ -119,9 +119,9 @@ async function insertLegacyPromotionRevision(workspaceId: string, userId: string
   const revision = await engine.query<{ id: string; store_snapshot_sealed: boolean }>(
     `INSERT INTO promotion_revisions
        (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
-        start_date, end_date, snapshot, content_hash, created_by)
+      start_date, end_date, snapshot, content_hash, created_by, revision_operation)
      VALUES ($1, $2, 1, 'Legacy', 'Legacy product', 'CDU', '2026-11-02', '2026-11-15',
-             '{"schemaVersion":1}', repeat('a', 64), $3)
+           '{"schemaVersion":1}', repeat('a', 64), $3, 'CREATE')
      RETURNING id, store_snapshot_sealed`,
     [promotion.rows[0].id, workspaceId, userId],
   );
@@ -138,7 +138,27 @@ describe("immutable promotion store snapshots", () => {
     });
     const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-001", {
       panelRevisionId: panel.currentRevisionId,
+      revisionOperation: "CANCEL",
     }));
+    expect(created).toMatchObject({ revisionOperation: "CREATE", changeReason: null });
+    expect(promotionRevisionInputSchema.safeParse({
+      expectedVersion: 1,
+      title: "Změna bez důvodu",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+    }).success).toBe(false);
+    expect(promotionRevisionInputSchema.safeParse({
+      expectedVersion: 1,
+      changeReason: "Upravit přesný materiální požadavek.",
+      revisionOperation: "CANCEL",
+      title: "Forge operation",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+    }).success).toBe(false);
     await engine.query("UPDATE stores SET is_active = false WHERE id = $1", [storeA1]);
     const previous = (await engine.query(
       `SELECT title, snapshot, content_hash, panel_revision_id, questionnaire_mode
@@ -149,6 +169,7 @@ describe("immutable promotion store snapshots", () => {
     const revised = await appendPromotionDraftRevision(db, userA, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Aktualizace termínu a panelu.",
         title: "Podzimní káva upravená",
         productName: "Káva 250 g",
         type: "CDU",
@@ -156,7 +177,12 @@ describe("immutable promotion store snapshots", () => {
         endDate: "2026-11-16",
       }));
 
-    expect(revised).toMatchObject({ revisionNo: 2, title: "Podzimní káva upravená" });
+    expect(revised).toMatchObject({
+      revisionNo: 2,
+      title: "Podzimní káva upravená",
+      revisionOperation: "CHANGE",
+      changeReason: "Aktualizace termínu a panelu.",
+    });
     await expect(engine.query(
       `SELECT title, snapshot, content_hash, panel_revision_id, questionnaire_mode
          FROM promotion_revisions WHERE id = $1`,
@@ -181,6 +207,7 @@ describe("immutable promotion store snapshots", () => {
     const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-002"));
     const input = promotionRevisionInputSchema.parse({
       expectedVersion: 1,
+      changeReason: "Úprava názvu a termínu.",
       title: "První změna",
       productName: "Káva 250 g",
       type: "CDU",
@@ -223,6 +250,7 @@ describe("immutable promotion store snapshots", () => {
     const second = await appendPromotionDraftRevision(db, userA, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Změna názvu, rozsahu a dotazníku.",
         title: "Změněný název",
         productName: "Káva 500 g",
         type: "Letakova akce",
@@ -235,6 +263,7 @@ describe("immutable promotion store snapshots", () => {
     const third = await appendPromotionDraftRevision(db, userA, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 2,
+        changeReason: "Doplnění údajů do nového návrhu.",
         title: "Třetí revize",
         productName: "Káva 500 g",
         type: "Letakova akce",
@@ -315,6 +344,7 @@ describe("immutable promotion store snapshots", () => {
     await appendPromotionDraftRevision(db, userA, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Změna použité dotazníkové šablony.",
         title: "Podzimní káva",
         productName: "Káva 250 g",
         type: "CDU",
@@ -351,6 +381,7 @@ describe("immutable promotion store snapshots", () => {
     const revised = await appendPromotionDraftRevision(db, userA, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Změna vybraného panelu prodejen.",
         title: "Změněný panel",
         productName: "Káva 250 g",
         type: "CDU",
@@ -375,6 +406,7 @@ describe("immutable promotion store snapshots", () => {
     const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-003"));
     const input = promotionRevisionInputSchema.parse({
       expectedVersion: 1,
+      changeReason: "Pokus o nepovolenou změnu.",
       title: "Nepovolená změna",
       productName: "Káva 250 g",
       type: "CDU",
@@ -395,6 +427,7 @@ describe("immutable promotion store snapshots", () => {
     const created = await createPromotion(db, userA, promotionInput(workspaceA, "APPEND-004"));
     const input = promotionRevisionInputSchema.parse({
       expectedVersion: 1,
+      changeReason: "Kontrola výběru panelu.",
       title: "Neplatný výběr",
       productName: "Káva 250 g",
       type: "CDU",
@@ -657,9 +690,9 @@ describe("immutable promotion store snapshots", () => {
       `INSERT INTO promotion_revisions
          (id, promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
           start_date, end_date, snapshot, content_hash, created_by, panel_id, panel_revision_id,
-          store_snapshot_sealed)
+            store_snapshot_sealed, revision_operation)
        VALUES ($1, $2, $3, 1, 'Incomplete', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-               '{}', repeat('b', 64), $4, $5, $6, false)`,
+             '{}', repeat('b', 64), $4, $5, $6, false, 'CREATE')`,
       [revisionId, promotion.rows[0].id, workspaceA, userA, panel.id, panel.currentRevisionId],
     );
     await engine.query(
@@ -698,9 +731,9 @@ describe("immutable promotion store snapshots", () => {
       `INSERT INTO promotion_revisions
          (id, promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
           start_date, end_date, snapshot, content_hash, created_by, panel_id, panel_revision_id,
-          store_snapshot_sealed)
+            store_snapshot_sealed, revision_operation)
        VALUES ($1, $2, $3, 1, 'Forged active flag', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-               '{}', repeat('c', 64), $4, $5, $6, false)`,
+             '{}', repeat('c', 64), $4, $5, $6, false, 'CREATE')`,
       [revisionId, promotion.rows[0].id, workspaceA, userA, panel.id, panel.currentRevisionId],
     );
     await engine.query(

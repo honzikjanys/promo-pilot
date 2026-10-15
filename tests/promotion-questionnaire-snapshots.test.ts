@@ -233,6 +233,14 @@ describe("immutable promotion questionnaire snapshots", () => {
         questionnaire_content_hash: null,
         store_snapshot_sealed: true,
       });
+      for (const migration of [
+        "008_preserve_promotion_store_snapshots.sql",
+        "009_client_approval_workflow.sql",
+        "010_agency_acceptance.sql",
+        "011_revision_operations.sql",
+      ]) {
+        await legacyEngine.exec(await readFile(`${migrationDirectory}/${migration}`, "utf8"));
+      }
       await expect(getPromotion(legacyDb, user.rows[0].id, promotion.rows[0].id))
         .resolves.toMatchObject({
           revisionId: revision.rows[0].id,
@@ -246,7 +254,7 @@ describe("immutable promotion questionnaire snapshots", () => {
     } finally {
       await legacyEngine.close();
     }
-  });
+  }, 20_000);
 
   it("snapshots the exact shared CDU version selected by the default mapping", async () => {
     const mapping = await getEffectiveQuestionnaireMapping(db, requester, workspace, "CDU");
@@ -293,6 +301,7 @@ describe("immutable promotion questionnaire snapshots", () => {
     const next = await appendPromotionDraftRevision(db, requester, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Úprava zadání při zachování dotazníku.",
         title: "Upravený koncept",
         productName: "Káva 250 g",
         type: "CDU",
@@ -326,6 +335,7 @@ describe("immutable promotion questionnaire snapshots", () => {
     const revised = await appendPromotionDraftRevision(db, requester, created.id,
       promotionRevisionInputSchema.parse({
         expectedVersion: 1,
+        changeReason: "Změna režimu dotazníku.",
         title: "Bez dotazníku",
         productName: "Káva 250 g",
         type: "CDU",
@@ -441,10 +451,11 @@ describe("immutable promotion questionnaire snapshots", () => {
       `INSERT INTO promotion_revisions
          (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
           start_date, end_date, snapshot, content_hash, created_by, questionnaire_mode,
+            revision_operation,
           questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
           questionnaire_schema_version, questionnaire_content_hash)
        VALUES ($1, $2, 1, 'Wrong pair', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-               '{}'::jsonb, repeat('a', 64), $3, 'TEMPLATE', $4, $5, $6::jsonb, 1, $7)`,
+             '{}'::jsonb, repeat('a', 64), $3, 'TEMPLATE', 'CREATE', $4, $5, $6::jsonb, 1, $7)`,
       [mismatchPromotion.rows[0].id, workspace, requester, shared.templateId, foreign.versionId,
         JSON.stringify(definitionA), questionnaireContentHash(definitionA)],
     )).rejects.toThrow();
@@ -459,10 +470,11 @@ describe("immutable promotion questionnaire snapshots", () => {
       `INSERT INTO promotion_revisions
          (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
           start_date, end_date, snapshot, content_hash, created_by, questionnaire_mode,
+            revision_operation,
           questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
           questionnaire_schema_version, questionnaire_content_hash)
        VALUES ($1, $2, 1, 'Wrong scope', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-               '{}'::jsonb, repeat('b', 64), $3, 'TEMPLATE', $4, $5, $6::jsonb, 1, $7)`,
+             '{}'::jsonb, repeat('b', 64), $3, 'TEMPLATE', 'CREATE', $4, $5, $6::jsonb, 1, $7)`,
       [foreignPromotion.rows[0].id, workspace, requester, foreign.templateId, foreign.versionId,
         JSON.stringify(definitionA), questionnaireContentHash(definitionA)],
     );
@@ -487,9 +499,9 @@ describe("immutable promotion questionnaire snapshots", () => {
     const legacyRevision = await engine.query<{ id: string; questionnaire_mode: string }>(
       `INSERT INTO promotion_revisions
          (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
-          start_date, end_date, snapshot, content_hash, created_by)
+            start_date, end_date, snapshot, content_hash, created_by, revision_operation)
        VALUES ($1, $2, 1, 'Legacy', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-               '{}'::jsonb, repeat('d', 64), $3)
+             '{}'::jsonb, repeat('d', 64), $3, 'CREATE')
        RETURNING id, questionnaire_mode`,
       [legacyPromotion.rows[0].id, workspace, requester],
     );
@@ -511,10 +523,11 @@ describe("immutable promotion questionnaire snapshots", () => {
         `INSERT INTO promotion_revisions
            (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
             start_date, end_date, snapshot, content_hash, created_by, questionnaire_mode,
+            revision_operation,
             questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
             questionnaire_schema_version, questionnaire_content_hash)
          VALUES ($1, $2, 1, 'Tampered', 'Product', 'CDU', '2026-11-02', '2026-11-15',
-                 '{}'::jsonb, repeat('e', 64), $3, 'TEMPLATE', $4, $5, $6::jsonb, $7, $8)`,
+                 '{}'::jsonb, repeat('e', 64), $3, 'TEMPLATE', 'CREATE', $4, $5, $6::jsonb, $7, $8)`,
         [promotion.rows[0].id, workspace, requester, shared.templateId,
           shared.templateVersionId, JSON.stringify(mismatch.definition),
           version.rows[0].schemaVersion, mismatch.hash],

@@ -87,6 +87,7 @@ export function PromotionForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           ...(initialPromotion ? { expectedVersion: initialPromotion.revisionNo } : { workspaceId }),
+          ...(initialPromotion ? { changeReason: formData.get("changeReason") } : {}),
           ...(!initialPromotion ? { code: formData.get("code") } : {}),
           title: formData.get("title"),
           productName: formData.get("productName"),
@@ -144,6 +145,9 @@ export function PromotionForm({
         <label className="form-wide">Produkt / skupina
           <input name="productName" defaultValue={initialPromotion?.productName} maxLength={300} required />
         </label>
+        {initialPromotion && <label className="form-wide">Důvod změny
+          <textarea name="changeReason" minLength={10} maxLength={3000} required />
+        </label>}
         <label>Typ akce
           <select
             name="type"

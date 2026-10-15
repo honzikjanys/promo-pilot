@@ -7,9 +7,13 @@ import { createChain, createStore, storeInputSchema, WorkspaceForbiddenError } f
 import { createStorePanel, StorePanelForbiddenError } from "@/lib/store-panel-service";
 import {
   appendPromotionDraftRevision,
+  createPromotionCancellation,
   createPromotion,
+  getPromotion,
   promotionInputSchema,
+  promotionCancellationInputSchema,
   promotionRevisionInputSchema,
+  PromotionValidationError,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
 import {
@@ -127,7 +131,7 @@ beforeEach(async () => {
     acknowledgeUnserviceable: false,
   });
   panelRevisionId = panel.currentRevisionId;
-});
+}, 120_000);
 
 afterEach(async () => {
   await engine.close();
@@ -527,8 +531,18 @@ describe("client approval workflow", () => {
 
   it("returns to a new immutable draft based on the exact submitted revision", async () => {
     const promotion = await createTestPromotion();
+    const changed = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      changeReason: "Přesun termínu po dohodě s klientem.",
+      title: "Podzimní promoce",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-03",
+      endDate: "2026-11-16",
+    }));
     await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
-    const submitted = await submit(promotion.id);
+    const submitted = await submitPromotionForApproval(db, requester, promotion.id, 2);
+    expect(submitted.revisionId).toBe(changed.revisionId);
     const before = (await engine.query<{
       title: string;
       snapshot: unknown;
@@ -542,7 +556,14 @@ describe("client approval workflow", () => {
     const decision = await decideApprovalRequest(db, approverA, submitted.requestId, {
       expectedVersion: 1, decision: "RETURN", reason: "Doplňte termín vystavení.",
     });
-    expect(decision).toMatchObject({ status: "RETURNED", newDraft: { revisionNo: 2 } });
+    expect(decision).toMatchObject({
+      status: "RETURNED",
+      newDraft: {
+        revisionNo: 3,
+        revisionOperation: "CHANGE",
+        changeReason: "Přesun termínu po dohodě s klientem.\n\nVráceno k doplnění: Doplňte termín vystavení.",
+      },
+    });
     const after = (await engine.query(
       "SELECT title, snapshot, content_hash, created_by FROM promotion_revisions WHERE id = $1",
       [submitted.revisionId],
@@ -798,6 +819,7 @@ describe("agency membership and exact-revision acceptance", () => {
 
     const draft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
       expectedVersion: 1,
+      changeReason: "Aktualizace termínu a zadání.",
       title: "Podzimní promoce - změna",
       productName: "Káva 250 g",
       type: "CDU",
@@ -834,6 +856,7 @@ describe("agency membership and exact-revision acceptance", () => {
 
     const thirdDraft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
       expectedVersion: 2,
+      changeReason: "Doplnění nového termínu akce.",
       title: "Třetí revize",
       productName: "Káva 250 g",
       type: "CDU",
@@ -853,6 +876,15 @@ describe("agency membership and exact-revision acceptance", () => {
     await expect(engine.query<{ acceptedRevisionId: string }>(
       "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
     )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });
+    await expect(appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 3,
+      changeReason: "Nová změna během otevřeného agenturního požadavku.",
+      title: "Změna při čekající agentuře",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-05",
+      endDate: "2026-11-18",
+    }))).rejects.toThrow("dokud agentura nedokončí otevřený požadavek");
     await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, { expectedVersion: 3, status: "RECEIVED" });
     await decideAgencyAcceptance(db, agencyCoordinator, thirdAcceptance.rows[0].id, {
       expectedVersion: 4, status: "DECLINED", reason: "Zadání nelze realizovat.",
@@ -860,6 +892,278 @@ describe("agency membership and exact-revision acceptance", () => {
     await expect(engine.query<{ acceptedRevisionId: string }>(
       "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
     )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: second.revisionId }] });
+  });
+
+  it("cancels only an effective accepted action and advances acceptance only after agency accepts CANCEL", async () => {
+    const promotion = await createTestPromotion();
+    const unaccepted = await createTestPromotion({ code: "UNACCEPTED-CANCEL" });
+    await expect(createPromotionCancellation(db, requester, unaccepted.id, {
+      expectedVersion: 1,
+      reason: "Požadavek na zrušení.",
+    })).rejects.toBeInstanceOf(PromotionValidationError);
+    expect(promotionCancellationInputSchema.safeParse({ expectedVersion: 1, reason: "  " }).success)
+      .toBe(false);
+
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const first = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, first.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, first.acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    });
+    await engine.query("UPDATE stores SET is_active = false WHERE id = $1", [storeId]);
+    const alternatePanel = await createAdditionalChainPanel("CAN");
+    await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      changeReason: "Příprava jiné varianty rozsahu prodejen.",
+      title: "Návrh s jiným panelem",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-02",
+      endDate: "2026-11-15",
+      panelRevisionId: alternatePanel.currentRevisionId,
+    }));
+    const exactAccepted = (await engine.query<{ snapshot: unknown; content_hash: string }>(
+      "SELECT snapshot, content_hash FROM promotion_revisions WHERE id = $1", [first.revisionId],
+    )).rows[0];
+
+    const cancellation = await createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 2,
+      reason: "Klient akci ruší kvůli změně obchodního plánu.",
+    });
+    expect(cancellation).toMatchObject({
+      revisionNo: 3,
+      revisionOperation: "CANCEL",
+      changeReason: "Klient akci ruší kvůli změně obchodního plánu.",
+    });
+    await expect(engine.query<{ snapshot: unknown; content_hash: string }>(
+      "SELECT snapshot, content_hash FROM promotion_revisions WHERE id = $1", [cancellation.revisionId],
+    )).resolves.toMatchObject({ rows: [exactAccepted] });
+    await expect(engine.query(
+      `SELECT store_code, is_active FROM promotion_revision_stores
+        WHERE promotion_revision_id = $1`, [cancellation.revisionId],
+    )).resolves.toMatchObject({ rows: [{ store_code: "00123", is_active: true }] });
+    await expect(engine.query<{ currentRevisionId: string; acceptedRevisionId: string }>(
+      `SELECT current_revision_id AS "currentRevisionId", accepted_revision_id AS "acceptedRevisionId"
+         FROM promotions WHERE id = $1`, [promotion.id],
+    )).resolves.toMatchObject({ rows: [{
+      currentRevisionId: cancellation.revisionId,
+      acceptedRevisionId: first.revisionId,
+    }] });
+    await expect(getPromotion(db, requester, promotion.id)).resolves.toMatchObject({
+      vsEffective: {
+        revisionNo: 1,
+        diff: {
+          changes: expect.arrayContaining([
+            expect.objectContaining({ field: "operation", before: "Vytvoření", after: "Zrušení" }),
+            expect.objectContaining({ field: "reason", after: "Klient akci ruší kvůli změně obchodního plánu." }),
+          ]),
+          stores: { addedCount: 0, removedCount: 0 },
+        },
+      },
+    });
+    const forgedClient = await db.connect();
+    try {
+      await forgedClient.query("BEGIN");
+      const forgedRevision = await forgedClient.query<{ id: string }>(
+        `INSERT INTO promotion_revisions
+           (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+            start_date, end_date, snapshot, content_hash, created_by, revision_operation,
+            change_reason, panel_id, panel_revision_id, store_snapshot_sealed,
+            questionnaire_mode, questionnaire_template_id, questionnaire_template_version_id,
+            questionnaire_snapshot, questionnaire_schema_version, questionnaire_content_hash)
+         SELECT promotion_id, workspace_id, 99, title, product_name, promotion_type,
+                start_date, end_date, snapshot, content_hash, $2, 'CANCEL',
+                'Podvržená revize zrušení s pozměněným snapshotem.', panel_id,
+                panel_revision_id, false, questionnaire_mode, questionnaire_template_id,
+                questionnaire_template_version_id, questionnaire_snapshot,
+                questionnaire_schema_version, questionnaire_content_hash
+           FROM promotion_revisions WHERE id = $1
+         RETURNING id`,
+        [first.revisionId, requester],
+      );
+      await forgedClient.query(
+        `INSERT INTO promotion_revision_stores
+           (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+            source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+            name, street, city, is_active, is_serviceable)
+         SELECT workspace_id, promotion_id, $1, source_panel_id, source_panel_revision_id,
+                store_id, store_code, chain_id, chain_code, name, street, city,
+                NOT is_active, is_serviceable
+           FROM promotion_revision_stores WHERE promotion_revision_id = $2`,
+        [forgedRevision.rows[0].id, first.revisionId],
+      );
+      await forgedClient.query(
+        "UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1",
+        [forgedRevision.rows[0].id],
+      );
+      await expect(forgedClient.query("SET CONSTRAINTS promotion_revisions_sealed_before_commit IMMEDIATE"))
+        .rejects.toThrow("CANCEL store snapshot must exactly match the effective accepted revision");
+    } finally {
+      await forgedClient.query("ROLLBACK");
+      forgedClient.release();
+    }
+    await expect(createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 3,
+      reason: "Druhý návrh zrušení nesmí vzniknout.",
+    })).rejects.toThrow("Návrh zrušení již čeká");
+    await expect(createPromotionCancellation(db, foreignRequester, promotion.id, {
+      expectedVersion: 3,
+      reason: "Cizí workspace nesmí zrušit.",
+    })).rejects.toBeInstanceOf(WorkspaceAccessError);
+
+    const request = await submitPromotionForApproval(db, requester, promotion.id, 3);
+    await decideApprovalRequest(db, approverA, request.requestId, {
+      expectedVersion: 1, decision: "APPROVE",
+    });
+    await expect(submitPromotionForApproval(db, requester, promotion.id, 3))
+      .rejects.toThrow("Tato revize již byla odeslána");
+    await expect(createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 3,
+      reason: "Další cancellation během otevřeného workflow.",
+    })).rejects.toThrow("jiný požadavek");
+    const cancellationAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [cancellation.revisionId],
+    );
+    const portalItems = await listAssignedAgencyAcceptances(db, agencyCoordinator);
+    expect(portalItems.find((item) => item.revisionId === cancellation.revisionId)).toMatchObject({
+      revisionOperation: "CANCEL",
+      changeReason: "Klient akci ruší kvůli změně obchodního plánu.",
+      vsEffective: {
+        revisionNo: 1,
+        diff: {
+          changes: expect.arrayContaining([
+            expect.objectContaining({ field: "operation", before: "Vytvoření", after: "Zrušení" }),
+            expect.objectContaining({ field: "reason", after: "Klient akci ruší kvůli změně obchodního plánu." }),
+          ]),
+          stores: { addedCount: 0, removedCount: 0 },
+        },
+      },
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, cancellationAcceptance.rows[0].id, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, cancellationAcceptance.rows[0].id, {
+      expectedVersion: 2, status: "DECLINED", reason: "Zrušení nelze zatím provést.",
+    });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      `SELECT accepted_revision_id AS "acceptedRevisionId" FROM promotions WHERE id = $1`,
+      [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: first.revisionId }] });
+
+    const retry = await createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 3,
+      reason: "Klient potvrzuje zrušení po doplnění plánu.",
+    });
+    expect(retry).toMatchObject({ revisionNo: 4, revisionOperation: "CANCEL" });
+    const retryRequest = await submitPromotionForApproval(db, requester, promotion.id, 4);
+    await decideApprovalRequest(db, approverA, retryRequest.requestId, {
+      expectedVersion: 1, decision: "APPROVE",
+    });
+    const retryAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [retry.revisionId],
+    );
+    const retryPortalItem = (await listAssignedAgencyAcceptances(db, agencyCoordinator))
+      .find((item) => item.revisionId === retry.revisionId);
+    expect(retryPortalItem).toMatchObject({
+      revisionOperation: "CANCEL",
+      changeReason: "Klient potvrzuje zrušení po doplnění plánu.",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, retryAcceptance.rows[0].id, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await expect(engine.query<{ acceptedRevisionId: string }>(
+      `SELECT accepted_revision_id AS "acceptedRevisionId" FROM promotions WHERE id = $1`,
+      [promotion.id],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: first.revisionId }] });
+    await decideAgencyAcceptance(db, agencyCoordinator, retryAcceptance.rows[0].id, {
+      expectedVersion: 2, status: "ACCEPTED",
+    });
+    await expect(getPromotion(db, requester, promotion.id)).resolves.toMatchObject({
+      revisionId: retry.revisionId,
+      revisionOperation: "CANCEL",
+      acceptedRevisionId: retry.revisionId,
+      acceptedRevisionOperation: "CANCEL",
+      acceptedChangeReason: "Klient potvrzuje zrušení po doplnění plánu.",
+    });
+  });
+
+  it("retries a returned CANCEL as a new revision without changing the accepted revision", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const original = await approvePromotion(promotion.id);
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, original.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, original.acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    });
+
+    const cancellation = await createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 1,
+      reason: "Klient navrhuje zrušení kvůli změně plánu.",
+    });
+    const submitted = await submitPromotionForApproval(db, requester, promotion.id, cancellation.revisionNo);
+    await decideApprovalRequest(db, approverA, submitted.requestId, {
+      expectedVersion: 1,
+      decision: "RETURN",
+      reason: "Doplňte důvod zrušení.",
+    });
+
+    const returned = await getPromotion(db, requester, promotion.id);
+    expect(returned).toMatchObject({
+      revisionNo: 3,
+      revisionOperation: "CANCEL",
+      acceptedRevisionId: original.revisionId,
+      acceptedRevisionOperation: "CREATE",
+      vsEffective: {
+        revisionNo: 1,
+        diff: {
+          changes: expect.arrayContaining([
+            expect.objectContaining({ field: "operation", before: "Vytvoření", after: "Zrušení" }),
+          ]),
+          stores: { addedCount: 0, removedCount: 0 },
+        },
+      },
+    });
+    expect(returned?.changeReason).toContain("Vráceno k doplnění: Doplňte důvod zrušení.");
+
+    const retry = await createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 3,
+      reason: "Nový důvod pro opakovaný návrh zrušení.",
+    });
+    expect(retry).toMatchObject({
+      revisionNo: 4,
+      revisionOperation: "CANCEL",
+      changeReason: "Nový důvod pro opakovaný návrh zrušení.",
+    });
+    await expect(engine.query<{ snapshot: unknown; content_hash: string }>(
+      "SELECT snapshot, content_hash FROM promotion_revisions WHERE id = $1",
+      [retry.revisionId],
+    )).resolves.toMatchObject({ rows: [
+      (await engine.query<{ snapshot: unknown; content_hash: string }>(
+        "SELECT snapshot, content_hash FROM promotion_revisions WHERE id = $1",
+        [original.revisionId],
+      )).rows[0],
+    ] });
+    await expect(getPromotion(db, requester, promotion.id)).resolves.toMatchObject({
+      revisionId: retry.revisionId,
+      acceptedRevisionId: original.revisionId,
+      acceptedRevisionOperation: "CREATE",
+    });
+    await expect(createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 4,
+      reason: "Duplicitní neodeslaný návrh musí zůstat blokovaný.",
+    })).rejects.toThrow("Návrh zrušení již čeká");
   });
 
   it("rejects cross-tenant revision pointers and mutation of append-only agency history", async () => {
@@ -888,15 +1192,47 @@ describe("agency membership and exact-revision acceptance", () => {
     const promotion = await createTestPromotion();
     await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
     const older = await approvePromotion(promotion.id);
-    const newerDraft = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
-      expectedVersion: 1,
-      title: "Novější revize",
-      productName: "Káva 250 g",
-      type: "CDU",
-      startDate: "2026-11-03",
-      endDate: "2026-11-16",
-      questionnaire: { mode: "NONE" },
-    }));
+    await engine.query("BEGIN");
+    const newerRevision = await engine.query<{ id: string }>(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          revision_operation, change_reason, panel_id, panel_revision_id, store_snapshot_sealed,
+          questionnaire_mode, questionnaire_template_id, questionnaire_template_version_id,
+          questionnaire_snapshot, questionnaire_schema_version, questionnaire_content_hash)
+       SELECT gen_random_uuid(), revision.promotion_id, revision.workspace_id,
+              revision.revision_no + 1, revision.schema_version, 'Novější revize',
+              revision.product_name, revision.promotion_type, revision.start_date,
+              revision.end_date, jsonb_set(revision.snapshot, '{title}', to_jsonb('Novější revize'::text)),
+              repeat('b', 64), revision.created_by, 'CHANGE', 'Pozdější souběžný candidate.',
+              revision.panel_id, revision.panel_revision_id, false, revision.questionnaire_mode,
+              revision.questionnaire_template_id, revision.questionnaire_template_version_id,
+              revision.questionnaire_snapshot, revision.questionnaire_schema_version,
+              revision.questionnaire_content_hash
+         FROM promotion_revisions revision WHERE revision.id = $1
+       RETURNING id`,
+      [older.revisionId],
+    );
+    await engine.query(
+      `INSERT INTO promotion_revision_stores
+         (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+          source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+          name, street, city, is_active, is_serviceable)
+       SELECT workspace_id, promotion_id, $1, source_panel_id, source_panel_revision_id,
+              store_id, store_code, chain_id, chain_code, name, street, city, is_active, is_serviceable
+         FROM promotion_revision_stores WHERE promotion_revision_id = $2`,
+      [newerRevision.rows[0].id, older.revisionId],
+    );
+    await engine.query(
+      "UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1",
+      [newerRevision.rows[0].id],
+    );
+    await engine.query(
+      "UPDATE promotions SET current_revision_id = $1 WHERE id = $2",
+      [newerRevision.rows[0].id, promotion.id],
+    );
+    await engine.query("COMMIT");
+    const newerDraft = { revisionId: newerRevision.rows[0].id };
     const newerRequest = await submitPromotionForApproval(db, requester, promotion.id, 2);
     await decideApprovalRequest(db, approverA, newerRequest.requestId, { expectedVersion: 1, decision: "APPROVE" });
     const newerAcceptance = await engine.query<{ id: string }>(

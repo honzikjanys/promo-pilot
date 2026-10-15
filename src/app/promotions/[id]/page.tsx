@@ -10,6 +10,7 @@ import { getEffectiveQuestionnaireMapping, listPublishedQuestionnaireOptions, pr
 import { listStorePanels } from "@/lib/store-panel-service";
 import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 import { ApprovalWorkflowPanel } from "@/app/promotions/[id]/approval-workflow-panel";
+import { CancellationCommand } from "@/app/promotions/[id]/cancellation-command";
 
 export default async function PromotionDetailPage({
   params,
@@ -24,13 +25,18 @@ export default async function PromotionDetailPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const promotion = await getPromotion(database, session.user.id, id);
   if (!promotion) notFound();
+  const canEdit = promotion.workspaceRole === "requester" || promotion.workspaceRole === "client_admin";
   const [approval, approvalPolicy] = await Promise.all([
     getPromotionApprovalOverview(database, session.user.id, id),
     getApprovalPolicyContext(database, session.user.id, promotion.workspaceId,
       promotion.type as (typeof promotionTypes)[number]),
   ]);
   const currentApproval = approval?.revisionId === promotion.revisionId ? approval : null;
-  const approvalPending = currentApproval?.status === "IN_APPROVAL";
+  const approvalPending = approval?.status === "IN_APPROVAL";
+  const currentIsEffective = promotion.acceptedRevisionId === promotion.revisionId;
+  const currentAgencyOpen = promotion.currentAgencyStatus === "NOT_SENT"
+    || promotion.currentAgencyStatus === "RECEIVED"
+    || promotion.currentAgencyStatus === "NEEDS_INFORMATION";
   const query = await searchParams;
   const requestedPage = Number(Array.isArray(query.historyPage) ? query.historyPage[0] : query.historyPage);
   const historyPageNumber = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
@@ -47,8 +53,20 @@ export default async function PromotionDetailPage({
     });
     if (!revisionHistory) notFound();
   }
+  const returnedCancellationDraft = promotion.revisionOperation === "CANCEL"
+    && approval?.status === "RETURNED"
+    && revisionHistory.revisions.some((revision) => revision.id === approval.revisionId
+      && revision.revisionOperation === "CANCEL"
+      && revision.revisionNo === promotion.revisionNo - 1);
+  const cancellationWorkflowClosed = currentApproval?.status === "RETURNED"
+    || currentApproval?.status === "REJECTED"
+    || promotion.currentAgencyStatus === "DECLINED"
+    || returnedCancellationDraft;
+  const cancellationCommandAvailable = canEdit && !approvalPending && !currentAgencyOpen
+    && Boolean(promotion.acceptedRevisionId)
+    && promotion.acceptedRevisionOperation !== "CANCEL"
+    && (promotion.revisionOperation !== "CANCEL" || cancellationWorkflowClosed);
   const storePanels: PromotionFormPanel[] = [];
-  const canEdit = promotion.workspaceRole === "requester" || promotion.workspaceRole === "client_admin";
   const questionnaireOptions = !canEdit
     ? []
     : await listPublishedQuestionnaireOptions(database, session.user.id, promotion.workspaceId);
@@ -83,9 +101,14 @@ export default async function PromotionDetailPage({
         <Link className="back-link" href={`/?workspace=${promotion.workspaceId}`}>← Zpět na workspace</Link>
         <div className="detail-heading">
           <div><p className="eyebrow">REVIZE {promotion.revisionNo}</p><h1>{promotion.title}</h1></div>
-          <span className={`status ${currentApproval?.status === "APPROVED" ? "status-approved" : approvalPending ? "status-pending" : "status-draft"}`}>
-            {currentApproval ? currentApproval.status === "APPROVED"
-              ? "Schváleno klientem"
+          <span className={`status ${currentIsEffective ? "status-approved" : approvalPending || currentAgencyOpen ? "status-pending" : "status-draft"}`}>
+            {promotion.acceptedRevisionOperation === "CANCEL" && currentIsEffective ? "Zrušeno"
+              : promotion.currentAgencyStatus === "NEEDS_INFORMATION" ? "Agentura žádá doplnění"
+                : promotion.currentAgencyStatus === "DECLINED" ? "Agentura odmítla návrh"
+                  : promotion.currentAgencyStatus === "RECEIVED" ? "Kontroluje agentura"
+                    : promotion.currentAgencyStatus === "NOT_SENT" ? "Čeká na převzetí agenturou"
+              : currentApproval ? currentApproval.status === "APPROVED"
+              ? currentIsEffective ? "Účinná přijatá revize" : "Čeká na přijetí agenturou"
               : currentApproval.status === "IN_APPROVAL" ? "Čeká na klientské schválení"
                 : currentApproval.status === "RETURNED" ? "Vráceno k doplnění" : "Zamítnuto"
               : "Koncept"}
@@ -95,10 +118,89 @@ export default async function PromotionDetailPage({
           <div><dt>Kód akce</dt><dd>{promotion.code}</dd></div>
           <div><dt>Produkt / skupina</dt><dd>{promotion.productName}</dd></div>
           <div><dt>Typ</dt><dd>{promotion.type}</dd></div>
+          <div><dt>Operace revize</dt><dd>{operationLabel(promotion.revisionOperation)}</dd></div>
+          {promotion.changeReason && <div><dt>Důvod revize</dt><dd>{promotion.changeReason}</dd></div>}
           <div><dt>Období</dt><dd>{new Intl.DateTimeFormat("cs-CZ").format(new Date(`${promotion.startDate}T12:00:00`))} – {new Intl.DateTimeFormat("cs-CZ").format(new Date(`${promotion.endDate}T12:00:00`))}</dd></div>
           <div><dt>ID promoce</dt><dd className="mono">{promotion.id}</dd></div>
           <div><dt>ID revize</dt><dd className="mono">{promotion.revisionId}</dd></div>
         </dl>
+        {promotion.vsEffective && (
+          <section className="promotion-effective-diff" aria-labelledby="effective-diff-heading">
+            <p className="eyebrow">SROVNÁNÍ NÁVRHU</p>
+            <h2 id="effective-diff-heading">Aktuální kandidát oproti účinné revizi {promotion.vsEffective.revisionNo}</h2>
+            {promotion.vsEffective.diff.changes.length ? (
+              <ul>
+                {promotion.vsEffective.diff.changes.map((change) => (
+                  <li key={change.field}>
+                    <strong>{change.label}:</strong> {formatHistoryChange(change.field, change.before)} → {formatHistoryChange(change.field, change.after)}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="muted">Základní údaje, operace, důvod, panel a dotazník se nezměnily.</p>}
+            {(promotion.vsEffective.diff.stores.addedCount > 0 || promotion.vsEffective.diff.stores.removedCount > 0) ? (
+              <div className="promotion-history-stores">
+                {promotion.vsEffective.diff.stores.addedCount > 0 && (
+                  <div>
+                    <strong>Přidané prodejny: {promotion.vsEffective.diff.stores.addedCount}</strong>
+                    <ul>{promotion.vsEffective.diff.stores.added.map((store) => (
+                      <li key={`${store.chainCode}-${store.storeCode}`}>{store.chainCode} · {store.storeCode}</li>
+                    ))}</ul>
+                  </div>
+                )}
+                {promotion.vsEffective.diff.stores.removedCount > 0 && (
+                  <div>
+                    <strong>Odebrané prodejny: {promotion.vsEffective.diff.stores.removedCount}</strong>
+                    <ul>{promotion.vsEffective.diff.stores.removed.map((store) => (
+                      <li key={`${store.chainCode}-${store.storeCode}`}>{store.chainCode} · {store.storeCode}</li>
+                    ))}</ul>
+                  </div>
+                )}
+              </div>
+            ) : <p className="muted">Rozsah prodejen se nezměnil.</p>}
+          </section>
+        )}
+        <section className="effective-promotion" aria-labelledby="effective-heading">
+          <p className="eyebrow">ÚČINNÝ STAV</p>
+          <h2 id="effective-heading">
+            {promotion.acceptedRevisionId
+              ? promotion.acceptedRevisionOperation === "CANCEL" ? "Akce je zrušena" : promotion.acceptedRevisionTitle
+              : "Zatím není agenturou přijata žádná revize"}
+          </h2>
+          {promotion.acceptedRevisionId ? (
+            <>
+              <p>
+                {operationLabel(promotion.acceptedRevisionOperation!)} · revize {promotion.acceptedRevisionNo} · ID {promotion.acceptedRevisionId}
+                {promotion.acceptedRevisionOperation === "CANCEL" ? " · zrušení přijato agenturou" : " · agenturou přijaté zadání"}
+              </p>
+              <dl className="detail-grid">
+                {promotion.acceptedProductName && <div><dt>Účinný produkt / skupina</dt><dd>{promotion.acceptedProductName}</dd></div>}
+                {promotion.acceptedStartDate && promotion.acceptedEndDate && (
+                  <div><dt>Účinné období</dt><dd>{formatHistoryDate(promotion.acceptedStartDate)}–{formatHistoryDate(promotion.acceptedEndDate)}</dd></div>
+                )}
+              </dl>
+              <details>
+                <summary>Účinný rozsah prodejen ({promotion.acceptedStoreSnapshot.length})</summary>
+                {promotion.acceptedStoreSnapshot.length ? (
+                  <ul>{promotion.acceptedStoreSnapshot.map((store) => (
+                    <li key={`${store.chainCode}-${store.storeCode}`}>
+                      <strong>{store.chainCode} · {store.storeCode}</strong> · {store.name}
+                    </li>
+                  ))}</ul>
+                ) : <p className="muted">Účinná revize nemá přiřazené prodejny.</p>}
+              </details>
+            </>
+          ) : <p className="muted">Nové zadání se stane účinným až po klientském schválení a agenturním přijetí.</p>}
+          {!currentIsEffective && promotion.acceptedRevisionId && (
+            <p className="muted">Aktuální {operationLabel(promotion.revisionOperation).toLowerCase()} revize je pouze návrh. Dosavadní účinná revize zůstává v platnosti, dokud agentura nepřijme přesně tuto novou revizi.</p>
+          )}
+          {!currentIsEffective && promotion.currentAgencyStatus === "NEEDS_INFORMATION" && (
+            <p>Agentura žádá doplnění této kandidátní revize. Účinné zadání se nemění.</p>
+          )}
+          {!currentIsEffective && promotion.currentAgencyStatus === "DECLINED" && (
+            <p>Agentura tento návrh odmítla. Účinná accepted revize zůstává beze změny.</p>
+          )}
+          {promotion.acceptedChangeReason && <p>Důvod účinného požadavku: {promotion.acceptedChangeReason}</p>}
+        </section>
         <ApprovalWorkflowPanel
           key={promotion.revisionId}
           promotionId={promotion.id}
@@ -180,7 +282,7 @@ export default async function PromotionDetailPage({
                 <li key={revision.id} className="promotion-history-entry">
                   <div className="promotion-history-heading">
                     <div>
-                      <h3>Revize {revision.revisionNo}</h3>
+                      <h3>Revize {revision.revisionNo} · {operationLabel(revision.revisionOperation)}</h3>
                       <p>{new Intl.DateTimeFormat("cs-CZ", { dateStyle: "medium", timeStyle: "short" }).format(revision.createdAt)}</p>
                     </div>
                     <span className={revision.id === promotion.revisionId ? "status status-draft" : "history-older-label"}>
@@ -191,6 +293,7 @@ export default async function PromotionDetailPage({
                     <strong>{revision.title}</strong> · {revision.productName} · {revision.type} · {formatHistoryDate(revision.startDate)}–{formatHistoryDate(revision.endDate)}
                   </p>
                   <p className="mono promotion-history-id">ID revize: {revision.id}</p>
+                  {revision.changeReason && <p className="promotion-history-reason"><strong>Důvod:</strong> {revision.changeReason}</p>}
                   {revision.diff ? (
                     <>
                       {revision.diff.changes.length ? (
@@ -248,8 +351,19 @@ export default async function PromotionDetailPage({
         </section>
         {!canEdit ? (
           <p className="muted detail-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
+        ) : currentAgencyOpen ? (
+          <p className="muted detail-note">Revize čeká na dokončení otevřeného požadavku agentury. Novou změnu lze navrhnout až po jeho přijetí nebo odmítnutí.</p>
         ) : approvalPending ? (
           <p className="muted detail-note">Revize čeká na klientské rozhodnutí a do uzavření požadavku ji nelze upravovat.</p>
+        ) : promotion.revisionOperation === "CANCEL" ? cancellationCommandAvailable ? (
+          <CancellationCommand promotionId={promotion.id} revisionNo={promotion.revisionNo} />
+        ) : (
+          <p className="muted detail-note">
+            {promotion.acceptedRevisionId === promotion.revisionId
+              && promotion.acceptedRevisionOperation === "CANCEL"
+              ? "Akce je zrušena. Zrušení přijala agentura."
+              : "Návrh zrušení je samostatná neměnná revize. Zrušení se stane účinným až po klientském schválení a agenturním přijetí."}
+          </p>
         ) : (
           <section className="create-section">
             <div className="section-heading"><p className="eyebrow">ÚPRAVA KONCEPTU</p><h2>Nová revize</h2></div>
@@ -260,6 +374,9 @@ export default async function PromotionDetailPage({
               questionnaireMappings={questionnaireMappings}
               initialPromotion={promotion}
             />
+            {cancellationCommandAvailable && (
+              <CancellationCommand promotionId={promotion.id} revisionNo={promotion.revisionNo} />
+            )}
           </section>
         )}
         <p className="muted detail-note">Každá úprava vytváří novou neměnnou revizi konceptu.</p>
@@ -273,5 +390,12 @@ function formatHistoryDate(value: string): string {
 }
 
 function formatHistoryChange(field: string, value: string): string {
+  if (field === "operation") {
+    return operationLabel(value as "CREATE" | "CHANGE" | "CANCEL");
+  }
   return field === "startDate" || field === "endDate" ? formatHistoryDate(value) : value;
+}
+
+function operationLabel(operation: "CREATE" | "CHANGE" | "CANCEL"): string {
+  return operation === "CREATE" ? "Vytvoření" : operation === "CHANGE" ? "Změna" : "Zrušení";
 }

@@ -69,9 +69,9 @@ beforeEach(async () => {
   const revision = await engine.query<{ id: string }>(
     `INSERT INTO promotion_revisions
        (promotion_id, workspace_id, revision_no, title, product_name,
-        promotion_type, start_date, end_date, snapshot, content_hash, created_by)
+        promotion_type, start_date, end_date, snapshot, content_hash, created_by, revision_operation)
      VALUES ($1, $2, 1, 'Jen nase', 'Kava', 'CDU', '2026-10-12', '2026-10-14',
-             '{"schemaVersion":1}', repeat('a', 64), $3)
+             '{"schemaVersion":1}', repeat('a', 64), $3, 'CREATE')
      RETURNING id`,
     [promotionB, workspaceB, userB],
   );

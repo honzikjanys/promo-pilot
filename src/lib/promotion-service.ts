@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Database, Queryable } from "@/lib/db-types";
+import { comparePromotionRevisions, type PromotionRevisionComparison } from "@/lib/promotion-revision-diff";
 import {
   getEffectiveQuestionnaireMapping,
   promotionTypes,
@@ -14,6 +15,8 @@ const questionnaireChoiceSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("NONE") }).strict(),
   z.object({ mode: z.literal("TEMPLATE"), templateVersionId: z.uuid() }).strict(),
 ]);
+
+const changeReasonSchema = z.string().trim().min(10).max(3000);
 
 export const promotionInputSchema = z.object({
   workspaceId: z.uuid(),
@@ -33,6 +36,7 @@ export const promotionInputSchema = z.object({
 
 export const promotionRevisionInputSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
+  changeReason: changeReasonSchema,
   title: z.string().trim().min(1).max(200),
   productName: z.string().trim().min(1).max(300),
   type: z.enum(promotionTypes),
@@ -41,7 +45,7 @@ export const promotionRevisionInputSchema = z.object({
   panelRevisionId: z.uuid().nullable().optional(),
   acknowledgeUnserviceable: z.boolean().default(false),
   questionnaire: questionnaireChoiceSchema.optional(),
-}).refine((promotion) => promotion.startDate <= promotion.endDate, {
+}).strict().refine((promotion) => promotion.startDate <= promotion.endDate, {
   message: "Datum do nesmí být před datem od.",
   path: ["endDate"],
 });
@@ -53,6 +57,10 @@ export const promotionRevisionListQuerySchema = z.object({
 
 export type PromotionInput = z.infer<typeof promotionInputSchema>;
 export type PromotionRevisionInput = z.infer<typeof promotionRevisionInputSchema>;
+export const promotionCancellationInputSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  reason: z.string().trim().min(10).max(3000),
+}).strict();
 
 export interface Workspace {
   id: string;
@@ -71,6 +79,8 @@ export interface PromotionSummary {
   type: string;
   startDate: string;
   endDate: string;
+  revisionOperation: "CREATE" | "CHANGE" | "CANCEL";
+  changeReason: string | null;
   createdAt: Date;
 }
 
@@ -106,6 +116,21 @@ export interface PromotionDetail extends PromotionSummary {
   questionnaireSchemaVersion: number | null;
   questionnaireContentHash: string | null;
   questionnaireSnapshot: QuestionnaireDefinition | null;
+  acceptedRevisionId: string | null;
+  acceptedRevisionNo: number | null;
+  acceptedRevisionTitle: string | null;
+  acceptedProductName: string | null;
+  acceptedStartDate: string | null;
+  acceptedEndDate: string | null;
+  acceptedRevisionOperation: "CREATE" | "CHANGE" | "CANCEL" | null;
+  acceptedChangeReason: string | null;
+  vsEffective: {
+    revisionId: string;
+    revisionNo: number;
+    diff: ReturnType<typeof comparePromotionRevisions>;
+  } | null;
+  currentAgencyStatus: "NOT_SENT" | "RECEIVED" | "NEEDS_INFORMATION" | "ACCEPTED" | "DECLINED" | null;
+  acceptedStoreSnapshot: { storeId: string; storeCode: string; chainCode: string; name: string }[];
 }
 
 export interface PromotionRevisionHistoryEntry {
@@ -116,6 +141,8 @@ export interface PromotionRevisionHistoryEntry {
   type: string;
   startDate: string;
   endDate: string;
+  revisionOperation: "CREATE" | "CHANGE" | "CANCEL";
+  changeReason: string | null;
   createdAt: Date;
   panelName: string | null;
   panelRevisionNo: number | null;
@@ -285,10 +312,11 @@ export async function listPromotions(
          FROM memberships m
         WHERE m.user_id = $1 AND m.workspace_id = $2
      )
-     SELECT p.id, p.workspace_id AS "workspaceId", p.promotion_code AS code, r.id AS "revisionId",
+    SELECT p.id, p.workspace_id AS "workspaceId", p.promotion_code AS code, r.id AS "revisionId",
             r.revision_no AS "revisionNo", r.title,
             r.product_name AS "productName", r.promotion_type AS type,
             r.start_date::text AS "startDate", r.end_date::text AS "endDate",
+            r.revision_operation AS "revisionOperation", r.change_reason AS "changeReason",
             r.created_at AS "createdAt"
        FROM authorized_workspace a
        LEFT JOIN promotions p ON p.workspace_id = a.workspace_id
@@ -309,13 +337,28 @@ export async function getPromotion(
   userId: string,
   promotionId: string,
 ): Promise<PromotionDetail | null> {
-  const result = await db.query<PromotionDetail>(
+  const result = await db.query<PromotionDetail & {
+    acceptedType: string | null;
+    acceptedPanelRevisionId: string | null;
+    acceptedPanelName: string | null;
+    acceptedPanelRevisionNo: number | null;
+    acceptedQuestionnaireMode: PromotionRevisionComparison["questionnaireMode"] | null;
+    acceptedQuestionnaireVersionId: string | null;
+    acceptedQuestionnaireTemplateName: string | null;
+    acceptedQuestionnaireTemplateScope: "AGENCY" | "WORKSPACE" | null;
+    acceptedQuestionnaireTemplateKey: string | null;
+    acceptedQuestionnaireVersionNo: number | null;
+    acceptedQuestionnaireContentHash: string | null;
+    questionnaireTemplateScope: "AGENCY" | "WORKSPACE" | null;
+    questionnaireTemplateKey: string | null;
+  }>(
         `SELECT p.id, p.workspace_id AS "workspaceId", p.promotion_code AS code,
           m.role AS "workspaceRole", r.id AS "revisionId",
             r.revision_no AS "revisionNo", r.title,
             r.product_name AS "productName", r.promotion_type AS type,
             r.start_date::text AS "startDate", r.end_date::text AS "endDate",
             r.created_at AS "createdAt", r.panel_revision_id AS "panelRevisionId",
+            r.revision_operation AS "revisionOperation", r.change_reason AS "changeReason",
             source.panel_name AS "panelName", source.revision_no AS "panelRevisionNo",
             r.questionnaire_mode AS "questionnaireMode",
             r.questionnaire_template_id AS "questionnaireTemplateId",
@@ -325,7 +368,28 @@ export async function getPromotion(
             version.version_no AS "questionnaireVersionNo",
             r.questionnaire_schema_version AS "questionnaireSchemaVersion",
             r.questionnaire_content_hash AS "questionnaireContentHash",
-            r.questionnaire_snapshot AS "questionnaireSnapshot"
+            template.scope AS "questionnaireTemplateScope",
+            template.template_key AS "questionnaireTemplateKey",
+            r.questionnaire_snapshot AS "questionnaireSnapshot",
+            accepted.id AS "acceptedRevisionId", accepted.revision_no AS "acceptedRevisionNo",
+            accepted.title AS "acceptedRevisionTitle",
+            accepted.product_name AS "acceptedProductName",
+            accepted.promotion_type AS "acceptedType",
+            accepted.start_date::text AS "acceptedStartDate",
+            accepted.end_date::text AS "acceptedEndDate",
+            accepted.revision_operation AS "acceptedRevisionOperation",
+            accepted.change_reason AS "acceptedChangeReason",
+            accepted.panel_revision_id AS "acceptedPanelRevisionId",
+            accepted_panel.panel_name AS "acceptedPanelName",
+            accepted_panel.revision_no AS "acceptedPanelRevisionNo",
+            accepted.questionnaire_mode AS "acceptedQuestionnaireMode",
+            accepted.questionnaire_template_version_id AS "acceptedQuestionnaireVersionId",
+            accepted_template.name AS "acceptedQuestionnaireTemplateName",
+            accepted_template.scope AS "acceptedQuestionnaireTemplateScope",
+            accepted_template.template_key AS "acceptedQuestionnaireTemplateKey",
+            accepted_version.version_no AS "acceptedQuestionnaireVersionNo",
+            accepted.questionnaire_content_hash AS "acceptedQuestionnaireContentHash",
+            current_acceptance.status AS "currentAgencyStatus"
        FROM promotions p
        JOIN memberships m
          ON m.workspace_id = p.workspace_id AND m.user_id = $1
@@ -342,6 +406,23 @@ export async function getPromotion(
          LEFT JOIN questionnaire_template_versions version
            ON version.id = r.questionnaire_template_version_id
           AND version.template_id = r.questionnaire_template_id
+         LEFT JOIN promotion_revisions accepted
+           ON accepted.id = p.accepted_revision_id
+          AND accepted.promotion_id = p.id
+          AND accepted.workspace_id = p.workspace_id
+         LEFT JOIN store_panel_revisions accepted_panel
+           ON accepted_panel.id = accepted.panel_revision_id
+          AND accepted_panel.panel_id = accepted.panel_id
+          AND accepted_panel.workspace_id = accepted.workspace_id
+         LEFT JOIN questionnaire_templates accepted_template
+           ON accepted_template.id = accepted.questionnaire_template_id
+         LEFT JOIN questionnaire_template_versions accepted_version
+           ON accepted_version.id = accepted.questionnaire_template_version_id
+          AND accepted_version.template_id = accepted.questionnaire_template_id
+         LEFT JOIN agency_acceptances current_acceptance
+           ON current_acceptance.revision_id = r.id
+          AND current_acceptance.promotion_id = p.id
+          AND current_acceptance.workspace_id = p.workspace_id
       WHERE p.id = $2`,
     [userId, promotionId],
   );
@@ -358,7 +439,70 @@ export async function getPromotion(
         ORDER BY chain_code, store_code, store_id`,
       [promotion.revisionId],
     );
-    return { ...promotion, storeSnapshot: stores.rows };
+    const acceptedStores = promotion.acceptedRevisionId
+      ? await db.query<{ storeId: string; storeCode: string; chainCode: string; name: string }>(
+        `SELECT store_id AS "storeId", store_code AS "storeCode", chain_code AS "chainCode", name
+           FROM promotion_revision_stores
+          WHERE promotion_revision_id = $1
+          ORDER BY chain_code, store_code, store_id`,
+        [promotion.acceptedRevisionId],
+      )
+      : { rows: [] as { storeId: string; storeCode: string; chainCode: string; name: string }[] };
+    const vsEffective = promotion.acceptedRevisionId
+      && promotion.acceptedRevisionId !== promotion.revisionId
+      ? {
+        revisionId: promotion.acceptedRevisionId,
+        revisionNo: promotion.acceptedRevisionNo!,
+        diff: comparePromotionRevisions(
+          {
+            title: promotion.acceptedRevisionTitle!,
+            productName: promotion.acceptedProductName!,
+            type: promotion.acceptedType!,
+            startDate: promotion.acceptedStartDate!,
+            endDate: promotion.acceptedEndDate!,
+            operation: promotion.acceptedRevisionOperation!,
+            reason: promotion.acceptedChangeReason,
+            panelRevisionId: promotion.acceptedPanelRevisionId,
+            panelName: promotion.acceptedPanelName,
+            panelRevisionNo: promotion.acceptedPanelRevisionNo,
+            questionnaireMode: promotion.acceptedQuestionnaireMode!,
+            questionnaireVersionId: promotion.acceptedQuestionnaireVersionId,
+            questionnaireTemplateName: promotion.acceptedQuestionnaireTemplateName,
+            questionnaireTemplateScope: promotion.acceptedQuestionnaireTemplateScope,
+            questionnaireTemplateKey: promotion.acceptedQuestionnaireTemplateKey,
+            questionnaireVersionNo: promotion.acceptedQuestionnaireVersionNo,
+            questionnaireContentHash: promotion.acceptedQuestionnaireContentHash,
+          },
+          {
+            title: promotion.title,
+            productName: promotion.productName,
+            type: promotion.type,
+            startDate: promotion.startDate,
+            endDate: promotion.endDate,
+            operation: promotion.revisionOperation,
+            reason: promotion.changeReason,
+            panelRevisionId: promotion.panelRevisionId,
+            panelName: promotion.panelName,
+            panelRevisionNo: promotion.panelRevisionNo,
+            questionnaireMode: promotion.questionnaireMode,
+            questionnaireVersionId: promotion.questionnaireVersionId,
+            questionnaireTemplateName: promotion.questionnaireTemplateName,
+            questionnaireTemplateScope: promotion.questionnaireTemplateScope,
+            questionnaireTemplateKey: promotion.questionnaireTemplateKey,
+            questionnaireVersionNo: promotion.questionnaireVersionNo,
+            questionnaireContentHash: promotion.questionnaireContentHash,
+          },
+          acceptedStores.rows,
+          stores.rows,
+        ),
+      }
+      : null;
+    return {
+      ...promotion,
+      storeSnapshot: stores.rows,
+      acceptedStoreSnapshot: acceptedStores.rows,
+      vsEffective,
+    };
 }
 
 export async function listPromotionRevisions(
@@ -389,6 +533,7 @@ export async function listPromotionRevisions(
             r.product_name AS "productName", r.promotion_type AS type,
             r.start_date::text AS "startDate", r.end_date::text AS "endDate",
             r.created_at AS "createdAt", r.panel_revision_id AS "panelRevisionId",
+            r.revision_operation AS "revisionOperation", r.change_reason AS "changeReason",
             panel.panel_name AS "panelName", panel.revision_no AS "panelRevisionNo",
             r.questionnaire_mode AS "questionnaireMode",
             r.questionnaire_template_version_id AS "questionnaireVersionId",
@@ -505,6 +650,8 @@ export async function listPromotionRevisions(
         panelName: row.panelName,
         panelRevisionNo: row.panelRevisionNo,
         questionnaireMode: row.questionnaireMode,
+        revisionOperation: row.revisionOperation,
+        changeReason: row.changeReason,
         questionnaireTemplateName: row.questionnaireTemplateName,
         questionnaireVersionNo: row.questionnaireVersionNo,
         diff: null,
@@ -552,6 +699,8 @@ export async function listPromotionRevisions(
       panelName: row.panelName,
       panelRevisionNo: row.panelRevisionNo,
       questionnaireMode: row.questionnaireMode,
+      revisionOperation: row.revisionOperation,
+      changeReason: row.changeReason,
       questionnaireTemplateName: row.questionnaireTemplateName,
       questionnaireVersionNo: row.questionnaireVersionNo,
       diff: {
@@ -588,6 +737,7 @@ function questionnaireDescription(
 }
 
 interface RevisionHistoryRow extends PromotionRevisionHistoryEntry {
+  revisionOperation: "CREATE" | "CHANGE" | "CANCEL";
   panelRevisionId: string | null;
   questionnaireVersionId: string | null;
   questionnaireTemplateScope: "AGENCY" | "WORKSPACE" | null;
@@ -646,7 +796,13 @@ export async function appendPromotionDraftRevisionWithinTransaction(
   promotionId: string,
   input: PromotionRevisionInput,
   approvalReturn = false,
+  returnFeedback?: string,
 ): Promise<PromotionSummary> {
+  const parsedInput = promotionRevisionInputSchema.safeParse(input);
+  if (!parsedInput.success) {
+    throw new PromotionValidationError("Zadejte smysluplný důvod změny a zkontrolujte údaje revize.");
+  }
+  input = parsedInput.data;
       const lookup = await client.query<{ workspaceId: string }>(
         `SELECT workspace_id AS "workspaceId" FROM promotions WHERE id = $1`,
         [promotionId],
@@ -661,6 +817,10 @@ export async function appendPromotionDraftRevisionWithinTransaction(
       const currentResult = await client.query<{
         currentRevisionId: string;
         revisionNo: number;
+        revisionOperation: "CREATE" | "CHANGE" | "CANCEL";
+        changeReason: string | null;
+        snapshot: unknown;
+        contentHash: string;
         title: string;
         productName: string;
         type: (typeof promotionTypes)[number];
@@ -676,6 +836,8 @@ export async function appendPromotionDraftRevisionWithinTransaction(
         questionnaireContentHash: string | null;
       }>(
         `SELECT p.current_revision_id AS "currentRevisionId", r.revision_no AS "revisionNo",
+          r.revision_operation AS "revisionOperation", r.change_reason AS "changeReason",
+                r.snapshot, r.content_hash AS "contentHash",
                 r.title, r.product_name AS "productName", r.promotion_type AS type,
                 r.start_date::text AS "startDate", r.end_date::text AS "endDate",
                 r.panel_id AS "panelId", r.panel_revision_id AS "panelRevisionId",
@@ -694,6 +856,9 @@ export async function appendPromotionDraftRevisionWithinTransaction(
       );
       const current = currentResult.rows[0];
       if (!current) throw new PromotionNotFoundError("Promotion not found");
+      if (!approvalReturn && current.revisionOperation === "CANCEL") {
+        throw new PromotionValidationError("Zrušenou akci nelze dále upravovat.");
+      }
       const pendingApproval = await client.query(
         `SELECT id FROM approval_requests
           WHERE promotion_id = $1 AND status = 'IN_APPROVAL'
@@ -702,6 +867,15 @@ export async function appendPromotionDraftRevisionWithinTransaction(
       );
       if (pendingApproval.rows.length) {
         throw new PromotionValidationError("Koncept nelze upravit, dokud čeká na klientské schválení.");
+      }
+      const pendingAgencyAcceptance = await client.query(
+        `SELECT id FROM agency_acceptances
+          WHERE promotion_id = $1 AND status IN ('NOT_SENT', 'RECEIVED', 'NEEDS_INFORMATION')
+          LIMIT 1 FOR UPDATE`,
+        [promotionId],
+      );
+      if (pendingAgencyAcceptance.rows.length) {
+        throw new PromotionValidationError("Koncept nelze upravit, dokud agentura nedokončí otevřený požadavek.");
       }
       if (input.expectedVersion === undefined) {
         throw new PromotionValidationError("Očekávaná revize je povinná.");
@@ -803,6 +977,14 @@ export async function appendPromotionDraftRevisionWithinTransaction(
       const startDate = input.startDate;
       const endDate = input.endDate;
       const revisionId = randomUUID();
+      const revisionOperation = approvalReturn && current.revisionOperation !== "CREATE"
+        ? current.revisionOperation
+        : approvalReturn ? "CHANGE" : "CHANGE";
+      const changeReason = approvalReturn
+        ? [current.changeReason, `Vráceno k doplnění: ${returnFeedback ?? "bez dalšího komentáře"}`]
+          .filter((reason): reason is string => Boolean(reason?.trim()))
+          .join("\n\n")
+        : input.changeReason;
       const stores = snapshotStores.map((store) => ({
         ...store,
         promotionId,
@@ -812,7 +994,9 @@ export async function appendPromotionDraftRevisionWithinTransaction(
         "SELECT promotion_code AS code FROM promotions WHERE id = $1",
         [promotionId],
       )).rows[0].code;
-      const snapshot = {
+      const snapshot = approvalReturn && current.revisionOperation === "CANCEL"
+        ? current.snapshot
+        : {
         schemaVersion: 1,
         code,
         title,
@@ -835,22 +1019,26 @@ export async function appendPromotionDraftRevisionWithinTransaction(
           contentHash: questionnaire.contentHash,
         },
       };
-      const contentHash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+      const contentHash = approvalReturn && current.revisionOperation === "CANCEL"
+        ? current.contentHash
+        : createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
       const revisionResult = await client.query<PromotionSummary>(
         `INSERT INTO promotion_revisions
           (id, promotion_id, workspace_id, revision_no, title, product_name,
-           promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+             promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+             revision_operation, change_reason,
            panel_id, panel_revision_id, store_snapshot_sealed, questionnaire_mode,
            questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
            questionnaire_schema_version, questionnaire_content_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::jsonb, $11, $12,
-                 $13, $14, false, $15, $16, $17, $18::jsonb, $19, $20)
+           $13, $14, $15, $16, false, $17, $18, $19, $20::jsonb, $21, $22)
          RETURNING id AS "revisionId", revision_no AS "revisionNo", title,
                    product_name AS "productName", promotion_type AS type,
                    start_date::text AS "startDate", end_date::text AS "endDate",
                    created_at AS "createdAt"`,
         [revisionId, promotionId, workspaceId, current.revisionNo + 1, title, productName,
           type, startDate, endDate, JSON.stringify(snapshot), contentHash, userId,
+          revisionOperation, changeReason,
           panel?.panelId ?? null, panel?.panelRevisionId ?? null, questionnaire.mode,
           questionnaire.templateId, questionnaire.templateVersionId,
           questionnaire.definition ? JSON.stringify(questionnaire.definition) : null,
@@ -907,6 +1095,8 @@ export async function appendPromotionDraftRevisionWithinTransaction(
       }
       return {
         ...revisionResult.rows[0],
+        revisionOperation,
+        changeReason,
         id: promotionId,
         workspaceId,
         code,
@@ -1013,12 +1203,13 @@ export async function createPromotion(
     const revisionResult = await client.query<PromotionSummary>(
       `INSERT INTO promotion_revisions
         (id, promotion_id, workspace_id, revision_no, title, product_name,
-         promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          revision_operation,
          panel_id, panel_revision_id, store_snapshot_sealed, questionnaire_mode,
          questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
          questionnaire_schema_version, questionnaire_content_hash)
-       VALUES ($1, $2, $3, 1, $4, $5, $6, $7::date, $8::date, $9::jsonb, $10, $11,
-               $12, $13, false, $14, $15, $16, $17::jsonb, $18, $19)
+             VALUES ($1, $2, $3, 1, $4, $5, $6, $7::date, $8::date, $9::jsonb, $10, $11,
+               'CREATE', $12, $13, false, $14, $15, $16, $17::jsonb, $18, $19)
       RETURNING id AS "revisionId", revision_no AS "revisionNo", title,
                  product_name AS "productName", promotion_type AS type,
                  start_date::text AS "startDate", end_date::text AS "endDate",
@@ -1064,9 +1255,212 @@ export async function createPromotion(
     await client.query("COMMIT");
     return {
       ...revision,
+      revisionOperation: "CREATE",
+      changeReason: null,
       id: promotion.id,
       workspaceId: workspace.id,
       code: promotion.promotion_code,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function createPromotionCancellation(
+  db: Database,
+  userId: string,
+  promotionId: string,
+  input: z.infer<typeof promotionCancellationInputSchema>,
+): Promise<PromotionSummary> {
+  const parsed = promotionCancellationInputSchema.safeParse(input);
+  if (!parsed.success) throw new PromotionValidationError("Zadejte důvod zrušení (alespoň 10 znaků).");
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const promotionResult = await client.query<{
+      workspaceId: string;
+      currentRevisionId: string;
+      revisionNo: number;
+      currentOperation: "CREATE" | "CHANGE" | "CANCEL";
+      acceptedRevisionId: string | null;
+      acceptedRevisionNo: number | null;
+      acceptedOperation: "CREATE" | "CHANGE" | "CANCEL" | null;
+      code: string;
+    }>(
+      `SELECT promotion.workspace_id AS "workspaceId",
+              current_revision.id AS "currentRevisionId",
+              current_revision.revision_no AS "revisionNo",
+              current_revision.revision_operation AS "currentOperation",
+              promotion.accepted_revision_id AS "acceptedRevisionId",
+              accepted_revision.revision_no AS "acceptedRevisionNo",
+              accepted_revision.revision_operation AS "acceptedOperation",
+              promotion.promotion_code AS code
+         FROM promotions promotion
+         JOIN promotion_revisions current_revision
+           ON current_revision.id = promotion.current_revision_id
+          AND current_revision.promotion_id = promotion.id
+          AND current_revision.workspace_id = promotion.workspace_id
+         LEFT JOIN promotion_revisions accepted_revision
+           ON accepted_revision.id = promotion.accepted_revision_id
+          AND accepted_revision.promotion_id = promotion.id
+          AND accepted_revision.workspace_id = promotion.workspace_id
+        WHERE promotion.id = $1
+        FOR UPDATE OF promotion`,
+      [promotionId],
+    );
+    const promotion = promotionResult.rows[0];
+    if (!promotion) throw new PromotionNotFoundError("Promotion not found");
+    const workspace = await requireWorkspaceAccess(client, userId, promotion.workspaceId, true);
+    if (workspace.role !== "client_admin" && workspace.role !== "requester") {
+      throw new PromotionForbiddenError("Workspace is read-only");
+    }
+    if (promotion.revisionNo !== parsed.data.expectedVersion) {
+      throw new PromotionConflictError(
+        "Promotion was updated by another user", promotion.currentRevisionId, promotion.revisionNo,
+      );
+    }
+    if (!promotion.acceptedRevisionId || promotion.acceptedRevisionNo === null
+      || promotion.acceptedOperation === "CANCEL") {
+      throw new PromotionValidationError("Zrušit lze pouze akci s aktuálně účinnou agenturou přijatou revizí.");
+    }
+    const openWorkflows = await client.query(
+      `SELECT 1 FROM approval_requests
+        WHERE promotion_id = $1 AND status = 'IN_APPROVAL'
+       UNION ALL
+       SELECT 1 FROM agency_acceptances
+        WHERE promotion_id = $1 AND status IN ('NOT_SENT', 'RECEIVED', 'NEEDS_INFORMATION')
+       LIMIT 1`,
+      [promotionId],
+    );
+    if (openWorkflows.rows.length) {
+      throw new PromotionValidationError("Akci nelze zrušit, dokud je jiný požadavek na schválení nebo přijetí otevřený.");
+    }
+    if (promotion.currentOperation === "CANCEL") {
+      const currentWorkflow = await client.query(
+        `SELECT 1 FROM approval_requests WHERE revision_id = $1
+         UNION ALL
+         SELECT 1 FROM agency_acceptances WHERE revision_id = $1
+         LIMIT 1`,
+        [promotion.currentRevisionId],
+      );
+      if (!currentWorkflow.rows.length) {
+        const returnedCancellation = await client.query(
+          `SELECT 1
+             FROM promotion_revisions previous_revision
+             JOIN approval_requests request
+               ON request.revision_id = previous_revision.id
+              AND request.promotion_id = previous_revision.promotion_id
+              AND request.workspace_id = previous_revision.workspace_id
+            WHERE previous_revision.promotion_id = $1
+              AND previous_revision.workspace_id = $2
+              AND previous_revision.revision_no = $3
+              AND previous_revision.revision_operation = 'CANCEL'
+              AND request.status = 'RETURNED'
+            LIMIT 1`,
+          [promotionId, promotion.workspaceId, promotion.revisionNo - 1],
+        );
+        if (!returnedCancellation.rows.length) {
+          throw new PromotionValidationError("Návrh zrušení již čeká na odeslání nebo rozhodnutí.");
+        }
+      }
+    }
+
+    const accepted = await client.query<{
+      title: string;
+      productName: string;
+      type: string;
+      startDate: string;
+      endDate: string;
+      snapshot: unknown;
+      contentHash: string;
+      createdBy: string;
+      panelId: string | null;
+      panelRevisionId: string | null;
+      questionnaireMode: "UNCONFIGURED" | "NONE" | "TEMPLATE";
+      questionnaireTemplateId: string | null;
+      questionnaireVersionId: string | null;
+      questionnaireSnapshot: unknown | null;
+      questionnaireSchemaVersion: number | null;
+      questionnaireContentHash: string | null;
+    }>(
+      `SELECT title, product_name AS "productName", promotion_type AS type,
+              start_date::text AS "startDate", end_date::text AS "endDate",
+              snapshot, content_hash AS "contentHash", created_by AS "createdBy",
+              panel_id AS "panelId", panel_revision_id AS "panelRevisionId",
+              questionnaire_mode AS "questionnaireMode",
+              questionnaire_template_id AS "questionnaireTemplateId",
+              questionnaire_template_version_id AS "questionnaireVersionId",
+              questionnaire_snapshot AS "questionnaireSnapshot",
+              questionnaire_schema_version AS "questionnaireSchemaVersion",
+              questionnaire_content_hash AS "questionnaireContentHash"
+         FROM promotion_revisions
+        WHERE id = $1 AND promotion_id = $2 AND workspace_id = $3
+        FOR SHARE`,
+      [promotion.acceptedRevisionId, promotionId, promotion.workspaceId],
+    );
+    const effective = accepted.rows[0];
+    if (!effective) throw new PromotionValidationError("Účinná přijatá revize již není dostupná.");
+
+    const revisionId = randomUUID();
+    const revision = await client.query<PromotionSummary>(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+          start_date, end_date, snapshot, content_hash, created_by, revision_operation, change_reason,
+          panel_id, panel_revision_id, store_snapshot_sealed, questionnaire_mode,
+          questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
+          questionnaire_schema_version, questionnaire_content_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::jsonb, $11, $12,
+               'CANCEL', $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22)
+       RETURNING id AS "revisionId", revision_no AS "revisionNo", title,
+                 product_name AS "productName", promotion_type AS type,
+                 start_date::text AS "startDate", end_date::text AS "endDate",
+                 revision_operation AS "revisionOperation", change_reason AS "changeReason",
+                 created_at AS "createdAt"`,
+      [revisionId, promotionId, promotion.workspaceId, promotion.revisionNo + 1,
+        effective.title, effective.productName, effective.type, effective.startDate, effective.endDate,
+        JSON.stringify(effective.snapshot), effective.contentHash, userId, parsed.data.reason,
+        effective.panelId, effective.panelRevisionId, effective.panelId ? false : true,
+        effective.questionnaireMode, effective.questionnaireTemplateId, effective.questionnaireVersionId,
+        effective.questionnaireSnapshot === null ? null : JSON.stringify(effective.questionnaireSnapshot),
+        effective.questionnaireSchemaVersion, effective.questionnaireContentHash],
+    );
+    await client.query(
+      `INSERT INTO promotion_revision_stores
+         (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+          source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+          name, street, city, is_active, is_serviceable)
+       SELECT workspace_id, promotion_id, $1, source_panel_id, source_panel_revision_id,
+              store_id, store_code, chain_id, chain_code, name, street, city, is_active, is_serviceable
+         FROM promotion_revision_stores
+        WHERE promotion_revision_id = $2
+        ORDER BY chain_code, store_code, store_id`,
+      [revisionId, promotion.acceptedRevisionId],
+    );
+    const sealed = await client.query(
+      `UPDATE promotion_revisions SET store_snapshot_sealed = true
+        WHERE id = $1 AND store_snapshot_sealed = false RETURNING id`,
+      [revisionId],
+    );
+    if (effective.panelId && !sealed.rows[0]) throw new Error("Cancellation store snapshot could not be sealed");
+    const updated = await client.query(
+      `UPDATE promotions SET current_revision_id = $1
+        WHERE id = $2 AND workspace_id = $3 AND current_revision_id = $4 RETURNING id`,
+      [revisionId, promotionId, promotion.workspaceId, promotion.currentRevisionId],
+    );
+    if (!updated.rows[0]) {
+      throw new PromotionConflictError(
+        "Promotion was updated by another user", promotion.currentRevisionId, promotion.revisionNo,
+      );
+    }
+    await client.query("COMMIT");
+    return {
+      ...revision.rows[0],
+      id: promotionId,
+      workspaceId: promotion.workspaceId,
+      code: promotion.code,
     };
   } catch (error) {
     await client.query("ROLLBACK");

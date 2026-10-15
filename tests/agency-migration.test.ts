@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
 import { createChain, createStore, storeInputSchema } from "@/lib/reference-data-service";
 import { createStorePanel } from "@/lib/store-panel-service";
-import { createPromotion, promotionInputSchema } from "@/lib/promotion-service";
 import { setApprovalPolicy, submitPromotionForApproval } from "@/lib/approval-service";
 import { applyMigrations, migrationNames } from "../scripts/migrate";
 
@@ -33,7 +32,7 @@ describe("agency migration", () => {
       ...queryable,
       connect: async () => ({ query: queryable.query.bind(queryable), release: () => undefined }),
     };
-    await applyMigrations(db, migrationDirectory, migrationNames.slice(0, -1));
+    await applyMigrations(db, migrationDirectory, migrationNames.slice(0, -2));
 
     const users = await engine.query<{ id: string }>(
       `INSERT INTO users (email, password_hash, display_name)
@@ -70,28 +69,52 @@ describe("agency migration", () => {
       storeIds: [store.id],
       acknowledgeUnserviceable: false,
     });
-    const promotion = await createPromotion(db, requester, promotionInputSchema.parse({
-      workspaceId: workspace.rows[0].id,
-      code: "MIG-001",
-      title: "Migration promo",
-      productName: "Synthetic product",
-      type: "CDU",
-      startDate: "2026-11-02",
-      endDate: "2026-11-15",
-      panelRevisionId: panel.currentRevisionId,
-      questionnaire: { mode: "NONE" },
-    }));
-    const unapprovedPromotion = await createPromotion(db, requester, promotionInputSchema.parse({
-      workspaceId: workspace.rows[0].id,
-      code: "MIG-002",
-      title: "Unapproved migration promo",
-      productName: "Synthetic product",
-      type: "CDU",
-      startDate: "2026-12-01",
-      endDate: "2026-12-15",
-      panelRevisionId: panel.currentRevisionId,
-      questionnaire: { mode: "NONE" },
-    }));
+    async function createLegacyPromotion(code: string, title: string, includePanel: boolean) {
+      const created = await engine!.query<{ id: string }>(
+        `INSERT INTO promotions (workspace_id, promotion_code, created_by)
+         VALUES ($1, $2, $3) RETURNING id`,
+        [workspace.rows[0].id, code, requester],
+      );
+      const promotionId = created.rows[0].id;
+      await engine!.query("BEGIN");
+      const revision = await engine!.query<{ id: string }>(
+        `INSERT INTO promotion_revisions
+           (promotion_id, workspace_id, revision_no, title, product_name, promotion_type,
+            start_date, end_date, snapshot, content_hash, created_by, panel_id,
+            panel_revision_id, store_snapshot_sealed, questionnaire_mode)
+         VALUES ($1, $2, 1, $3, 'Synthetic product', 'CDU', '2026-11-02', '2026-11-15',
+                 '{}'::jsonb, repeat('a', 64), $4, $5, $6, $7, 'NONE') RETURNING id`,
+        [promotionId, workspace.rows[0].id, title, requester,
+          includePanel ? panel.id : null, includePanel ? panel.currentRevisionId : null, !includePanel],
+      );
+      if (includePanel) {
+        await engine!.query(
+          `INSERT INTO promotion_revision_stores
+             (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+              source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+              name, street, city, is_active, is_serviceable)
+           SELECT member.workspace_id, $1, $2, member.panel_id, member.panel_revision_id,
+                  member.store_id, member.store_code, member.chain_id, member.chain_code,
+                  member.store_name, member.street, member.city, store.is_active, member.is_serviceable
+             FROM store_panel_revision_stores member
+             JOIN stores store ON store.id = member.store_id AND store.workspace_id = member.workspace_id
+            WHERE member.panel_revision_id = $3`,
+          [promotionId, revision.rows[0].id, panel.currentRevisionId],
+        );
+        await engine!.query(
+          "UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1",
+          [revision.rows[0].id],
+        );
+      }
+      await engine!.query(
+        "UPDATE promotions SET current_revision_id = $1 WHERE id = $2",
+        [revision.rows[0].id, promotionId],
+      );
+      await engine!.query("COMMIT");
+      return { id: promotionId, revisionId: revision.rows[0].id };
+    }
+    const promotion = await createLegacyPromotion("MIG-001", "Migration promo", true);
+    const unapprovedPromotion = await createLegacyPromotion("MIG-002", "Unapproved migration promo", false);
     await setApprovalPolicy(db, requester, workspace.rows[0].id, {
       promotionType: "CDU",
       chainIds: [chain.id],
@@ -106,7 +129,180 @@ describe("agency migration", () => {
         WHERE id = $1`, [request.requestId],
     );
 
+    await engine.query("BEGIN");
+    const legacyRevision = await engine.query<{ id: string }>(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+          promotion_type, start_date, end_date, snapshot, content_hash, workflow_state, created_by,
+          panel_id, panel_revision_id, store_snapshot_sealed, questionnaire_mode,
+          questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
+          questionnaire_schema_version, questionnaire_content_hash)
+       SELECT gen_random_uuid(), promotion_id, workspace_id, 2, schema_version, title, product_name,
+              promotion_type, start_date, end_date, snapshot, content_hash, workflow_state, created_by,
+              NULL, NULL, true, questionnaire_mode, questionnaire_template_id,
+              questionnaire_template_version_id, questionnaire_snapshot, questionnaire_schema_version,
+              questionnaire_content_hash
+         FROM promotion_revisions WHERE id = $1 RETURNING id`,
+      [unapprovedPromotion.revisionId],
+    );
+    await engine.query(
+      "UPDATE promotions SET current_revision_id = $1 WHERE id = $2",
+      [legacyRevision.rows[0].id, unapprovedPromotion.id],
+    );
+    await engine.query("COMMIT");
+    const snapshotsBeforeMigration = await engine.query<{ id: string; snapshot: unknown }>(
+      "SELECT id, snapshot FROM promotion_revisions WHERE promotion_id = $1 ORDER BY revision_no",
+      [unapprovedPromotion.id],
+    );
+
+    await applyMigrations(db, migrationDirectory, [migrationNames.at(-2)!]);
+    await engine.query("UPDATE stores SET is_active = NOT is_active WHERE id = $1", [store.id]);
+    const panelRevisionBeforeMigration = await engine.query<{
+      id: string;
+      snapshot: unknown;
+      contentHash: string;
+    }>(
+      `SELECT id, snapshot, content_hash AS "contentHash"
+         FROM promotion_revisions WHERE id = $1`, [promotion.revisionId],
+    );
+    const panelStoresBeforeMigration = await engine.query<{
+      workspaceId: string;
+      promotionId: string;
+      promotionRevisionId: string;
+      sourcePanelId: string;
+      sourcePanelRevisionId: string;
+      storeId: string;
+      storeCode: string;
+      chainId: string;
+      chainCode: string;
+      name: string;
+      street: string | null;
+      city: string | null;
+      isActive: boolean;
+      isServiceable: boolean;
+    }>(
+      `SELECT workspace_id AS "workspaceId", promotion_id AS "promotionId",
+              promotion_revision_id AS "promotionRevisionId", source_panel_id AS "sourcePanelId",
+              source_panel_revision_id AS "sourcePanelRevisionId", store_id AS "storeId",
+              store_code AS "storeCode", chain_id AS "chainId", chain_code AS "chainCode",
+              name, street, city, is_active AS "isActive", is_serviceable AS "isServiceable"
+         FROM promotion_revision_stores WHERE promotion_revision_id = $1 ORDER BY store_id`,
+      [promotion.revisionId],
+    );
+    expect(panelStoresBeforeMigration.rows[0]?.isActive).toBe(true);
     await applyMigrations(db, migrationDirectory, [migrationNames.at(-1)!]);
+    await expect(engine.query<{ revisionNo: number; revisionOperation: string; changeReason: string | null }>(
+      `SELECT revision_no AS "revisionNo", revision_operation AS "revisionOperation", change_reason AS "changeReason"
+         FROM promotion_revisions WHERE promotion_id = $1 ORDER BY revision_no`, [unapprovedPromotion.id],
+    )).resolves.toMatchObject({ rows: [
+      { revisionNo: 1, revisionOperation: "CREATE", changeReason: null },
+      { revisionNo: 2, revisionOperation: "CHANGE", changeReason: null },
+    ] });
+    await expect(engine.query<{ id: string; snapshot: unknown }>(
+      "SELECT id, snapshot FROM promotion_revisions WHERE promotion_id = $1 ORDER BY revision_no",
+      [unapprovedPromotion.id],
+    )).resolves.toMatchObject({ rows: snapshotsBeforeMigration.rows });
+    await expect(engine.query(
+      `SELECT id, snapshot, content_hash AS "contentHash"
+         FROM promotion_revisions WHERE id = $1`, [promotion.revisionId],
+    )).resolves.toEqual(panelRevisionBeforeMigration);
+    await expect(engine.query<{ revisionOperation: string }>(
+      `SELECT revision_operation AS "revisionOperation"
+         FROM promotion_revisions WHERE id = $1`, [promotion.revisionId],
+    )).resolves.toMatchObject({ rows: [{ revisionOperation: "CREATE" }] });
+    await expect(engine.query(
+      `SELECT workspace_id AS "workspaceId", promotion_id AS "promotionId",
+              promotion_revision_id AS "promotionRevisionId", source_panel_id AS "sourcePanelId",
+              source_panel_revision_id AS "sourcePanelRevisionId", store_id AS "storeId",
+              store_code AS "storeCode", chain_id AS "chainId", chain_code AS "chainCode",
+              name, street, city, is_active AS "isActive", is_serviceable AS "isServiceable"
+         FROM promotion_revision_stores WHERE promotion_revision_id = $1 ORDER BY store_id`,
+      [promotion.revisionId],
+    )).resolves.toEqual(panelStoresBeforeMigration);
+    const changedPanel = await createStorePanel(db, requester, {
+      workspaceId: workspace.rows[0].id,
+      name: "Changed panel after migration",
+      storeIds: [store.id],
+      acknowledgeUnserviceable: false,
+    });
+    await engine.query("BEGIN");
+    try {
+      const changedRevision = await engine.query<{ id: string }>(
+        `INSERT INTO promotion_revisions
+           (promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+            promotion_type, start_date, end_date, snapshot, content_hash, created_by, panel_id,
+            panel_revision_id, store_snapshot_sealed, questionnaire_mode,
+            questionnaire_template_id, questionnaire_template_version_id, questionnaire_snapshot,
+            questionnaire_schema_version, questionnaire_content_hash, revision_operation, change_reason)
+         SELECT promotion_id, workspace_id, 2, schema_version, title, product_name,
+                promotion_type, start_date, end_date, snapshot, content_hash, created_by, $2,
+                $3, false, questionnaire_mode, questionnaire_template_id,
+                questionnaire_template_version_id, questionnaire_snapshot,
+                questionnaire_schema_version, questionnaire_content_hash, 'CHANGE',
+                'Validace změny po migraci.'
+           FROM promotion_revisions WHERE id = $1 RETURNING id`,
+        [promotion.revisionId, changedPanel.id, changedPanel.currentRevisionId],
+      );
+      await engine.query(
+        `INSERT INTO promotion_revision_stores
+           (workspace_id, promotion_id, promotion_revision_id, source_panel_id,
+            source_panel_revision_id, store_id, store_code, chain_id, chain_code,
+            name, street, city, is_active, is_serviceable)
+         SELECT workspace_id, $2, $1, panel_id, panel_revision_id,
+                store_id, store_code, chain_id, chain_code, store_name, street, city,
+                true, is_serviceable
+           FROM store_panel_revision_stores
+          WHERE panel_revision_id = $3`,
+        [changedRevision.rows[0].id, promotion.id, changedPanel.currentRevisionId],
+      );
+      await engine.query(
+        "UPDATE promotion_revisions SET store_snapshot_sealed = true WHERE id = $1",
+        [changedRevision.rows[0].id],
+      );
+      await expect(engine.query("SET CONSTRAINTS promotion_revisions_sealed_before_commit IMMEDIATE"))
+        .rejects.toThrow("promotion revision store snapshot is_active differs from the current store state");
+    } finally {
+      await engine.query("ROLLBACK");
+    }
+    await expect(engine.query(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          revision_operation, change_reason)
+      SELECT gen_random_uuid(), promotion_id, workspace_id, 3, schema_version, title, product_name,
+        promotion_type, start_date, end_date, snapshot, content_hash, created_by, 'CHANGE', NULL
+         FROM promotion_revisions WHERE id = $1`,
+      [unapprovedPromotion.revisionId],
+    )).rejects.toThrow("promotion changes require a meaningful bounded reason");
+    await expect(engine.query(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          revision_operation, change_reason)
+      SELECT gen_random_uuid(), promotion_id, workspace_id, 1, schema_version, title, product_name,
+              promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+              'CREATE', 'Forged reason on CREATE'
+         FROM promotion_revisions WHERE id = $1`,
+      [unapprovedPromotion.revisionId],
+    )).rejects.toThrow("CREATE revisions must not carry a change reason");
+    await expect(engine.query(
+      `INSERT INTO promotion_revisions
+         (id, promotion_id, workspace_id, revision_no, schema_version, title, product_name,
+          promotion_type, start_date, end_date, snapshot, content_hash, created_by,
+          revision_operation, change_reason)
+       SELECT gen_random_uuid(), promotion_id, workspace_id, 3, schema_version, title, product_name,
+              promotion_type, start_date, end_date, snapshot, content_hash, created_by, 'CANCEL', NULL
+         FROM promotion_revisions WHERE id = $1`,
+      [unapprovedPromotion.revisionId],
+    )).rejects.toThrow("promotion changes require a meaningful bounded reason");
+    await expect(engine.query(
+      "UPDATE promotion_revisions SET revision_operation = 'CHANGE' WHERE id = $1",
+      [promotion.revisionId],
+    )).rejects.toThrow("immutable");
+    await expect(engine.query(
+      "UPDATE promotion_revisions SET change_reason = 'Forged reason' WHERE id = $1",
+      [promotion.revisionId],
+    )).rejects.toThrow("immutable");
     await expect(engine.query<{ status: string; version: number }>(
       `SELECT status, version FROM agency_acceptances WHERE revision_id = $1`, [request.revisionId],
     )).resolves.toMatchObject({ rows: [{ status: "NOT_SENT", version: 1 }] });

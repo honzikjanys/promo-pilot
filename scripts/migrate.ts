@@ -15,6 +15,7 @@ export const migrationNames = [
   "008_preserve_promotion_store_snapshots.sql",
   "009_client_approval_workflow.sql",
   "010_agency_acceptance.sql",
+  "011_revision_operations.sql",
 ];
 
 export async function applyMigrations(
