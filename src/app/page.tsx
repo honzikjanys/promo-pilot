@@ -89,7 +89,7 @@ export default async function HomePage({
             </section>
             <section className="promotion-list" aria-label="Koncepty promo akcí">
               {promotions.length === 0 ? (
-                <div className="empty-state"><h2>Zatím tu nejsou žádné koncepty</h2><p>Vytvořte první akci pro tento pracovní prostor.</p></div>
+                <div className="empty-state"><h2>Zatím tu nejsou žádné koncepty</h2><p>{workspace.role === "approver" ? "V tomto pracovním prostoru zatím nejsou akce." : "Vytvořte první akci pro tento pracovní prostor."}</p></div>
               ) : promotions.map((promotion) => (
                 <Link className="promotion-row" href={`/promotions/${promotion.id}`} key={promotion.id}>
                   <span className="promotion-code">{promotion.code}</span>
@@ -100,7 +100,7 @@ export default async function HomePage({
                 </Link>
               ))}
             </section>
-            {workspace.role === "reader" ? (
+            {workspace.role === "reader" || workspace.role === "approver" ? (
               <p className="muted read-only-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
             ) : (
               <section className="create-section">

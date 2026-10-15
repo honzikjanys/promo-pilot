@@ -83,7 +83,7 @@ export interface StorePanelRevisionPage {
 }
 
 interface Membership {
-  role: "client_admin" | "requester" | "reader";
+  role: "client_admin" | "requester" | "reader" | "approver";
 }
 
 interface StoreSnapshot extends StorePanelMember {
@@ -115,7 +115,9 @@ async function requireMembership(
 
 async function assertWritable(db: Queryable, userId: string, workspaceId: string): Promise<void> {
   const membership = await requireMembership(db, userId, workspaceId, true);
-  if (membership.role === "reader") throw new StorePanelForbiddenError("Workspace is read-only");
+  if (membership.role === "reader" || membership.role === "approver") {
+    throw new StorePanelForbiddenError("Workspace is read-only");
+  }
 }
 
 async function loadSnapshots(

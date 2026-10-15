@@ -50,7 +50,7 @@ export class ChainAccessError extends Error {}
 
 interface AuthorizedWorkspace {
   id: string;
-  role: "client_admin" | "requester" | "reader";
+  role: "client_admin" | "requester" | "reader" | "approver";
 }
 
 async function requireWorkspaceAccess(
@@ -118,7 +118,7 @@ export async function createChain(
   try {
     await client.query("BEGIN");
     const workspace = await requireWorkspaceAccess(client, userId, input.workspaceId, true);
-    if (workspace.role === "reader") {
+    if (workspace.role === "reader" || workspace.role === "approver") {
       throw new WorkspaceForbiddenError("Workspace is read-only");
     }
     const result = await client.query<Chain>(
@@ -147,7 +147,7 @@ export async function createStore(
   try {
     await client.query("BEGIN");
     const workspace = await requireWorkspaceAccess(client, userId, input.workspaceId, true);
-    if (workspace.role === "reader") {
+    if (workspace.role === "reader" || workspace.role === "approver") {
       throw new WorkspaceForbiddenError("Workspace is read-only");
     }
     const chain = await client.query<{ id: string }>(

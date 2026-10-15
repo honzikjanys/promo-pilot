@@ -5,9 +5,11 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { database } from "@/lib/db";
 import { getPromotion, listPromotionRevisions } from "@/lib/promotion-service";
+import { getApprovalPolicyContext, getPromotionApprovalOverview } from "@/lib/approval-service";
 import { getEffectiveQuestionnaireMapping, listPublishedQuestionnaireOptions, promotionTypes } from "@/lib/questionnaire-service";
 import { listStorePanels } from "@/lib/store-panel-service";
 import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
+import { ApprovalWorkflowPanel } from "@/app/promotions/[id]/approval-workflow-panel";
 
 export default async function PromotionDetailPage({
   params,
@@ -22,6 +24,13 @@ export default async function PromotionDetailPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const promotion = await getPromotion(database, session.user.id, id);
   if (!promotion) notFound();
+  const [approval, approvalPolicy] = await Promise.all([
+    getPromotionApprovalOverview(database, session.user.id, id),
+    getApprovalPolicyContext(database, session.user.id, promotion.workspaceId,
+      promotion.type as (typeof promotionTypes)[number]),
+  ]);
+  const currentApproval = approval?.revisionId === promotion.revisionId ? approval : null;
+  const approvalPending = currentApproval?.status === "IN_APPROVAL";
   const query = await searchParams;
   const requestedPage = Number(Array.isArray(query.historyPage) ? query.historyPage[0] : query.historyPage);
   const historyPageNumber = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
@@ -39,14 +48,15 @@ export default async function PromotionDetailPage({
     if (!revisionHistory) notFound();
   }
   const storePanels: PromotionFormPanel[] = [];
-  const questionnaireOptions = promotion.workspaceRole === "reader"
+  const canEdit = promotion.workspaceRole === "requester" || promotion.workspaceRole === "client_admin";
+  const questionnaireOptions = !canEdit
     ? []
     : await listPublishedQuestionnaireOptions(database, session.user.id, promotion.workspaceId);
-  const questionnaireMappings = promotion.workspaceRole === "reader"
+  const questionnaireMappings = !canEdit
     ? []
     : await Promise.all(promotionTypes.map((type) =>
       getEffectiveQuestionnaireMapping(database, session.user.id, promotion.workspaceId, type)));
-  if (promotion.workspaceRole !== "reader") {
+  if (canEdit) {
     let page = 1;
     while (true) {
       const result = await listStorePanels(database, session.user.id, promotion.workspaceId, { page, pageSize: 100 });
@@ -72,8 +82,14 @@ export default async function PromotionDetailPage({
       <section className="content detail-content">
         <Link className="back-link" href={`/?workspace=${promotion.workspaceId}`}>← Zpět na workspace</Link>
         <div className="detail-heading">
-          <div><p className="eyebrow">KONCEPT · REVIZE {promotion.revisionNo}</p><h1>{promotion.title}</h1></div>
-          <span className="status status-draft">Koncept</span>
+          <div><p className="eyebrow">REVIZE {promotion.revisionNo}</p><h1>{promotion.title}</h1></div>
+          <span className={`status ${currentApproval?.status === "APPROVED" ? "status-approved" : approvalPending ? "status-pending" : "status-draft"}`}>
+            {currentApproval ? currentApproval.status === "APPROVED"
+              ? "Schváleno klientem"
+              : currentApproval.status === "IN_APPROVAL" ? "Čeká na klientské schválení"
+                : currentApproval.status === "RETURNED" ? "Vráceno k doplnění" : "Zamítnuto"
+              : "Koncept"}
+          </span>
         </div>
         <dl className="detail-grid">
           <div><dt>Kód akce</dt><dd>{promotion.code}</dd></div>
@@ -83,6 +99,17 @@ export default async function PromotionDetailPage({
           <div><dt>ID promoce</dt><dd className="mono">{promotion.id}</dd></div>
           <div><dt>ID revize</dt><dd className="mono">{promotion.revisionId}</dd></div>
         </dl>
+        <ApprovalWorkflowPanel
+          key={promotion.revisionId}
+          promotionId={promotion.id}
+          workspaceId={promotion.workspaceId}
+          promotionType={promotion.type as (typeof promotionTypes)[number]}
+          revisionId={promotion.revisionId}
+          revisionNo={promotion.revisionNo}
+          workspaceRole={promotion.workspaceRole}
+          initialApproval={approval}
+          initialPolicy={approvalPolicy}
+        />
         <section className="promotion-snapshot" aria-labelledby="snapshot-heading">
           <div className="section-heading">
             <p className="eyebrow">ZMRAZENÝ ROZSAH</p>
@@ -219,8 +246,10 @@ export default async function PromotionDetailPage({
             </nav>
           )}
         </section>
-        {promotion.workspaceRole === "reader" ? (
+        {!canEdit ? (
           <p className="muted detail-note">V tomto pracovním prostoru máte přístup pouze pro čtení.</p>
+        ) : approvalPending ? (
+          <p className="muted detail-note">Revize čeká na klientské rozhodnutí a do uzavření požadavku ji nelze upravovat.</p>
         ) : (
           <section className="create-section">
             <div className="section-heading"><p className="eyebrow">ÚPRAVA KONCEPTU</p><h2>Nová revize</h2></div>

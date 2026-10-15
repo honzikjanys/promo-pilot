@@ -43,7 +43,7 @@ export class QuestionnaireValidationError extends Error {}
 export class QuestionnaireConflictError extends Error {}
 
 interface Membership {
-  role: "client_admin" | "requester" | "reader";
+  role: "client_admin" | "requester" | "reader" | "approver";
 }
 
 interface TemplateVersionRow {

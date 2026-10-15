@@ -7,7 +7,7 @@ import { requestJson } from "@/lib/reference-data-response";
 interface WorkspaceOption {
   id: string;
   name: string;
-  role: "client_admin" | "requester" | "reader";
+  role: "client_admin" | "requester" | "reader" | "approver";
 }
 
 interface Chain {
@@ -49,7 +49,7 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
   const loadController = useRef<AbortController | null>(null);
 
   const workspace = workspaces.find((option) => option.id === workspaceId);
-  const readOnly = workspace?.role === "reader";
+  const readOnly = workspace?.role === "reader" || workspace?.role === "approver";
 
   async function loadReferenceData(id: string, signal?: AbortSignal) {
     if (!id) {

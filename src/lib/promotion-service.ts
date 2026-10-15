@@ -57,7 +57,7 @@ export type PromotionRevisionInput = z.infer<typeof promotionRevisionInputSchema
 export interface Workspace {
   id: string;
   name: string;
-  role: "client_admin" | "requester" | "reader";
+  role: "client_admin" | "requester" | "reader" | "approver";
 }
 
 export interface PromotionSummary {
@@ -627,6 +627,26 @@ interface StoreDiffRow {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
+      const promotion = await appendPromotionDraftRevisionWithinTransaction(
+        client, userId, promotionId, input,
+      );
+      await client.query("COMMIT");
+      return promotion;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+export async function appendPromotionDraftRevisionWithinTransaction(
+  client: Queryable,
+  userId: string,
+  promotionId: string,
+  input: PromotionRevisionInput,
+  approvalReturn = false,
+): Promise<PromotionSummary> {
       const lookup = await client.query<{ workspaceId: string }>(
         `SELECT workspace_id AS "workspaceId" FROM promotions WHERE id = $1`,
         [promotionId],
@@ -634,7 +654,9 @@ interface StoreDiffRow {
       const workspaceId = lookup.rows[0]?.workspaceId;
       if (!workspaceId) throw new PromotionNotFoundError("Promotion not found");
       const workspace = await requireWorkspaceAccess(client, userId, workspaceId, true);
-      if (workspace.role === "reader") throw new PromotionForbiddenError("Workspace is read-only");
+      if (!approvalReturn && workspace.role !== "client_admin" && workspace.role !== "requester") {
+        throw new PromotionForbiddenError("Workspace is read-only");
+      }
 
       const currentResult = await client.query<{
         currentRevisionId: string;
@@ -672,6 +694,15 @@ interface StoreDiffRow {
       );
       const current = currentResult.rows[0];
       if (!current) throw new PromotionNotFoundError("Promotion not found");
+      const pendingApproval = await client.query(
+        `SELECT id FROM approval_requests
+          WHERE promotion_id = $1 AND status = 'IN_APPROVAL'
+          LIMIT 1 FOR UPDATE`,
+        [promotionId],
+      );
+      if (pendingApproval.rows.length) {
+        throw new PromotionValidationError("Koncept nelze upravit, dokud čeká na klientské schválení.");
+      }
       if (input.expectedVersion === undefined) {
         throw new PromotionValidationError("Očekávaná revize je povinná.");
       }
@@ -874,19 +905,12 @@ interface StoreDiffRow {
           "Promotion was updated by another user", current.currentRevisionId, current.revisionNo,
         );
       }
-      await client.query("COMMIT");
       return {
         ...revisionResult.rows[0],
         id: promotionId,
         workspaceId,
         code,
       };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
   }
 
 export async function createPromotion(
@@ -898,7 +922,7 @@ export async function createPromotion(
   try {
     await client.query("BEGIN");
     const workspace = await requireWorkspaceAccess(client, userId, input.workspaceId, true);
-    if (workspace.role === "reader") {
+    if (workspace.role !== "client_admin" && workspace.role !== "requester") {
       throw new WorkspaceAccessError("Workspace access denied");
     }
 
