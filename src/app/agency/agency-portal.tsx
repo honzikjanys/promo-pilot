@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { AgencyAcceptance } from "@/lib/agency-service";
+import type { ExportBatchSummary, ExportProfileSummary } from "@/lib/promotion-export-service";
 
 const statusLabels: Record<AgencyAcceptance["status"], string> = {
   NOT_SENT: "Čeká na převzetí v PromoPilot",
@@ -18,6 +19,13 @@ const historyTimestampFormatter = new Intl.DateTimeFormat("cs-CZ", {
   timeZone: "Europe/Prague",
 });
 
+const exportStatusLabels: Record<ExportBatchSummary["status"], string> = {
+  GENERATED: "Vygenerováno, zatím nestaženo",
+  DOWNLOADED: "Staženo, nahrání nepotvrzeno",
+  UPLOAD_CONFIRMED: "Ruční potvrzení v PromoPilot",
+  FAILED: "Selhalo",
+};
+
 function operationLabel(operation: AgencyAcceptance["revisionOperation"]): string {
   return operation === "CREATE" ? "Vytvoření" : operation === "CHANGE" ? "Změna" : "Zrušení";
 }
@@ -28,12 +36,112 @@ function availableStatuses(status: AgencyAcceptance["status"]): AgencyAcceptance
   return [];
 }
 
-export function AgencyPortal({ initialAcceptances }: { initialAcceptances: AgencyAcceptance[] }) {
+export function AgencyPortal({
+  initialAcceptances,
+  initialExportBatches,
+  exportProfiles,
+  exportPage,
+  hasMoreExports,
+}: {
+  initialAcceptances: AgencyAcceptance[];
+  initialExportBatches: ExportBatchSummary[];
+  exportProfiles: ExportProfileSummary[];
+  exportPage: number;
+  hasMoreExports: boolean;
+}) {
   const router = useRouter();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [selectedStatuses, setSelectedStatuses] = useState<Record<string, AgencyAcceptance["status"]>>({});
+  const [exportPendingId, setExportPendingId] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+
+  async function readError(response: Response, fallback: string): Promise<string> {
+    try {
+      const payload = await response.json() as { error?: { message?: string } };
+      return payload.error?.message ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async function generateExport(acceptance: AgencyAcceptance) {
+    setExportPendingId(acceptance.id);
+    setExportError(null);
+    setExportSuccess(null);
+    try {
+      const response = await fetch("/api/v1/agency/exports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          acceptanceId: acceptance.id,
+          profileKey: "PROMOPILOT_CANONICAL",
+          profileVersion: 1,
+        }),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Export se nepodařilo vytvořit."));
+      setExportSuccess("Neměnná exportní dávka byla vytvořena. Stažení samo nepotvrzuje nahrání.");
+      router.refresh();
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Export se nepodařilo vytvořit.");
+    } finally {
+      setExportPendingId(null);
+    }
+  }
+
+  async function downloadExport(batch: ExportBatchSummary) {
+    setExportPendingId(batch.id);
+    setExportError(null);
+    setExportSuccess(null);
+    try {
+      const response = await fetch(`/api/v1/agency/exports/${batch.id}/download`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response, "Soubor se nepodařilo stáhnout."));
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = batch.filename;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setExportSuccess(batch.status === "UPLOAD_CONFIRMED"
+        ? "Původní soubor byl znovu stažen. Ruční potvrzení se nezměnilo."
+        : "Soubor byl stažen. Nahrání zůstává nepotvrzené.");
+      router.refresh();
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Soubor se nepodařilo stáhnout.");
+    } finally {
+      setExportPendingId(null);
+    }
+  }
+
+  async function confirmExport(event: React.FormEvent<HTMLFormElement>, batch: ExportBatchSummary) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setExportPendingId(batch.id);
+    setExportError(null);
+    setExportSuccess(null);
+    try {
+      const response = await fetch(`/api/v1/agency/exports/${batch.id}/confirm-upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedStatus: "DOWNLOADED",
+          note: form.get("confirmationNote") || undefined,
+          reference: form.get("confirmationReference") || undefined,
+        }),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Potvrzení se nepodařilo uložit."));
+      setExportSuccess("Zaznamenali jste ruční potvrzení v PromoPilot. Stav v SalesApp nebyl ověřen ani změněn.");
+      router.refresh();
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Potvrzení se nepodařilo uložit.");
+    } finally {
+      setExportPendingId(null);
+    }
+  }
 
   async function submitDecision(event: React.FormEvent<HTMLFormElement>, acceptance: AgencyAcceptance) {
     event.preventDefault();
@@ -70,6 +178,32 @@ export function AgencyPortal({ initialAcceptances }: { initialAcceptances: Agenc
       </div>
       {error && <p className="form-error" role="alert">{error} <button className="text-button" type="button" onClick={() => router.refresh()}>Obnovit</button></p>}
       {success && <p className="form-success" role="status">{success}</p>}
+      {exportError && <p className="form-error" role="alert">{exportError} <button className="text-button" type="button" onClick={() => router.refresh()}>Obnovit</button></p>}
+      {exportSuccess && <p className="form-success" role="status">{exportSuccess}</p>}
+      <section className="agency-export-profiles" aria-labelledby="agency-export-profiles-heading">
+        <div><p className="eyebrow">VERZOVANÝ XLSX</p><h2 id="agency-export-profiles-heading">Exportní profily</h2></div>
+        <ul className="agency-export-profile-list">
+          {exportProfiles.map((profile) => (
+            <li key={`${profile.profileKey}-${profile.version}`}>
+              <div><strong>{profile.displayName}</strong><span>v{profile.version} · {profile.format}</span></div>
+              {profile.generatable ? (
+                <p className="muted">Kanonický formát PromoPilot. Mapování ani kompatibilita se SalesApp nejsou ověřeny.</p>
+              ) : (
+                <><p className="agency-export-warning">Referenční promoplán — neověřený. Cílový kontrakt není potvrzen a tento profil nelze generovat.</p>
+                  <button className="button button-secondary" type="button" disabled title="Cílový importní kontrakt není ověřen">Neověřený profil</button></>
+              )}
+            </li>
+          ))}
+        </ul>
+        <p className="agency-export-caveat">Stažení není potvrzením nahrání. Ruční potvrzení je pouze tvrzení koordinátora v PromoPilot; PromoPilot neověřuje stav SalesApp a export nemění agenturní přijetí.</p>
+        <nav className="agency-export-panel-heading" aria-label="Stránky historie exportů">
+          <button className="button button-secondary" type="button" disabled={exportPage <= 1}
+            onClick={() => router.push(`/agency?exportPage=${exportPage - 1}`, { scroll: false })}>Novější dávky</button>
+          <span>Historie exportů · strana {exportPage}</span>
+          <button className="button button-secondary" type="button" disabled={!hasMoreExports}
+            onClick={() => router.push(`/agency?exportPage=${exportPage + 1}`, { scroll: false })}>Starší dávky</button>
+        </nav>
+      </section>
       {initialAcceptances.length === 0 ? (
         <div className="empty-state"><h2>Žádné přiřazené revize k převzetí</h2><p>Schválené revize z přiřazených prostorů se zobrazí zde.</p></div>
       ) : (
@@ -80,6 +214,12 @@ export function AgencyPortal({ initialAcceptances }: { initialAcceptances: Agenc
             const isEffectiveCancellation = acceptance.status === "ACCEPTED"
               && acceptance.revisionOperation === "CANCEL"
               && acceptance.revisionId === acceptance.acceptedRevisionId;
+            const isCurrentAcceptedRevision = acceptance.status === "ACCEPTED"
+              && acceptance.revisionId === acceptance.acceptedRevisionId;
+            const revisionBatches = initialExportBatches.filter((batch) =>
+              batch.workspaceId === acceptance.workspaceId && batch.revisionId === acceptance.revisionId);
+            const canonicalProfileAvailable = exportProfiles.some((profile) =>
+              profile.profileKey === "PROMOPILOT_CANONICAL" && profile.version === 1 && profile.generatable);
             return (
               <li className="agency-acceptance" key={acceptance.id}>
                 <div className="agency-acceptance-heading">
@@ -130,6 +270,72 @@ export function AgencyPortal({ initialAcceptances }: { initialAcceptances: Agenc
                   {acceptance.stores.length > 0 ? (
                     <ul>{acceptance.stores.map((store) => <li key={`${store.chainCode}-${store.storeCode}`}><span>{store.chainCode} · {store.storeCode}</span><strong>{store.name}</strong><span>{store.city ?? ""}</span></li>)}</ul>
                   ) : <p className="muted">Revize nemá uložený rozsah prodejen.</p>}
+                </section>
+                <section className="agency-export-panel" aria-label={`Export revize ${acceptance.revisionNo}`}>
+                  <div className="agency-export-panel-heading">
+                    <div><h3>Exporty revize</h3><p className="muted">Kanonický PromoPilot XLSX v1 · pouze tato revize</p></div>
+                    {isCurrentAcceptedRevision && canonicalProfileAvailable && (
+                      <button
+                        className="button button-secondary"
+                        type="button"
+                        disabled={exportPendingId === acceptance.id}
+                        onClick={() => generateExport(acceptance)}
+                      >
+                        {exportPendingId === acceptance.id ? "Vytvářím…" : "Vytvořit XLSX"}
+                      </button>
+                    )}
+                  </div>
+                  {acceptance.status === "ACCEPTED" && !isCurrentAcceptedRevision && (
+                    <p className="muted">Tato přijatá revize již není účinná; novou dávku z ní nelze vytvořit.</p>
+                  )}
+                  {revisionBatches.length === 0 ? (
+                    <p className="muted">Pro tuto revizi zatím není vytvořená exportní dávka.</p>
+                  ) : (
+                    <ul className="agency-export-batch-list">
+                      {revisionBatches.map((batch) => (
+                        <li key={batch.id}>
+                          <div className="agency-export-batch-heading">
+                            <strong>{operationLabel(batch.operation)} · revize #{batch.revisionNo}</strong>
+                            <span className={`status agency-export-status-${batch.status.toLowerCase()}`}>
+                              {exportStatusLabels[batch.status]}
+                            </span>
+                          </div>
+                          <dl className="agency-export-batch-facts">
+                            <div><dt>Vytvořeno</dt><dd>{historyTimestampFormatter.format(batch.createdAt)}</dd></div>
+                            <div><dt>Soubor</dt><dd>{batch.filename}</dd></div>
+                            <div className="agency-export-hash"><dt>SHA-256</dt><dd><code>{batch.sha256}</code></dd></div>
+                            {batch.confirmedAt && <div><dt>Ruční potvrzení</dt><dd>{historyTimestampFormatter.format(batch.confirmedAt)}</dd></div>}
+                            {batch.confirmationReference && <div><dt>Reference</dt><dd>{batch.confirmationReference}</dd></div>}
+                            {batch.confirmationNote && <div><dt>Poznámka</dt><dd>{batch.confirmationNote}</dd></div>}
+                          </dl>
+                          {batch.status !== "FAILED" && (
+                            <button
+                              className="button button-secondary"
+                              type="button"
+                              disabled={exportPendingId === batch.id}
+                              onClick={() => downloadExport(batch)}
+                            >
+                              {exportPendingId === batch.id ? "Stahuji…" : "Stáhnout původní XLSX"}
+                            </button>
+                          )}
+                          {batch.status === "DOWNLOADED" && (
+                            <form className="agency-export-confirm-form" onSubmit={(event) => confirmExport(event, batch)}>
+                              <label>Poznámka k ručnímu potvrzení
+                                <textarea name="confirmationNote" maxLength={2000} />
+                              </label>
+                              <label>Reference importu
+                                <input name="confirmationReference" maxLength={160} />
+                              </label>
+                              <button className="button button-primary" type="submit" disabled={exportPendingId === batch.id}>
+                                {exportPendingId === batch.id ? "Ukládám…" : "Potvrdit ruční nahrání"}
+                              </button>
+                              <p className="agency-export-caveat">Potvrzujete vlastní úkon v PromoPilot, nikoli přijetí souboru SalesApp.</p>
+                            </form>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </section>
                 <details className="agency-snapshot-details">
                   <summary>Úplný zmrazený obsah revize</summary>

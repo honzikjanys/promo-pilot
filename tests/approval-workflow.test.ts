@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
+import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
 import { applyMigrations } from "../scripts/migrate";
@@ -16,6 +18,24 @@ import {
   PromotionValidationError,
   WorkspaceAccessError,
 } from "@/lib/promotion-service";
+import {
+  ExportCapabilityError,
+  ExportConflictError,
+  ExportEligibilityError,
+  ExportForbiddenError,
+  ExportNotFoundError,
+  ExportValidationError,
+  confirmAgencyExportUpload,
+  downloadAgencyExport,
+  generateAgencyExport,
+  getAgencyExportBatch,
+  listAgencyExportData,
+} from "@/lib/promotion-export-service";
+import {
+  createQuestionnaire,
+  publishQuestionnaireVersion,
+  questionnaireDefinitionSchema,
+} from "@/lib/questionnaire-service";
 import {
   AgencyConflictError,
   AgencyForbiddenError,
@@ -141,21 +161,28 @@ async function createTestPromotion(options: {
   author?: string;
   withStores?: boolean;
   questionnaire?: "NONE" | "AUTO";
+  questionnaireVersionId?: string;
   code?: string;
+  title?: string;
+  productName?: string;
   panelRevisionId?: string;
+  startDate?: string;
+  endDate?: string;
 } = {}) {
   return createPromotion(db, options.author ?? requester, promotionInputSchema.parse({
     workspaceId: workspace,
     code: options.code ?? `APPROVAL-${Math.random().toString(16).slice(2, 10)}`,
-    title: "Podzimní promoce",
-    productName: "Káva 250 g",
+    title: options.title ?? "Podzimní promoce",
+    productName: options.productName ?? "Káva 250 g",
     type: "CDU",
-    startDate: "2026-11-02",
-    endDate: "2026-11-15",
+    startDate: options.startDate ?? "2026-11-02",
+    endDate: options.endDate ?? "2026-11-15",
     ...(options.panelRevisionId
       ? { panelRevisionId: options.panelRevisionId }
       : options.withStores === false ? {} : { panelRevisionId }),
-    questionnaire: { mode: options.questionnaire ?? "NONE" },
+    questionnaire: options.questionnaireVersionId
+      ? { mode: "TEMPLATE", templateVersionId: options.questionnaireVersionId }
+      : { mode: options.questionnaire ?? "NONE" },
   }));
 }
 
@@ -1251,5 +1278,498 @@ describe("agency membership and exact-revision acceptance", () => {
     await expect(engine.query<{ acceptedRevisionId: string }>(
       "SELECT accepted_revision_id AS \"acceptedRevisionId\" FROM promotions WHERE id = $1", [promotion.id],
     )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: newerDraft.revisionId }] });
+  });
+});
+
+describe("versioned agency XLSX exports", () => {
+  async function assignCoordinator() {
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-coordinator@example.test",
+      workspaceSlug: "approval-client-a",
+    });
+  }
+
+  async function acceptRevision(acceptanceId: string) {
+    await decideAgencyAcceptance(db, agencyCoordinator, acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await decideAgencyAcceptance(db, agencyCoordinator, acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    });
+  }
+
+  async function prepareAcceptedPromotion(
+    options: Parameters<typeof createTestPromotion>[0] = {},
+    policyChainIds = [chainId],
+  ) {
+    const promotion = await createTestPromotion(options);
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }], policyChainIds);
+    const approved = await approvePromotion(promotion.id);
+    await assignCoordinator();
+    await acceptRevision(approved.acceptanceId);
+    return { promotion, approved };
+  }
+
+  it("requires an assigned coordinator and an exact agency-accepted revision, and blocks the unverified profile", async () => {
+    const promotion = await createTestPromotion();
+    await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
+    const approved = await approvePromotion(promotion.id);
+    await assignCoordinator();
+
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportEligibilityError);
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "REFERENCE_PROMOPLAN_UNVERIFIED",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportCapabilityError);
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 2,
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(generateAgencyExport(db, requester, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(generateAgencyExport(db, admin, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(listAgencyExportData(db, admin)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(listAgencyExportData(db, agencyAdmin)).rejects.toBeInstanceOf(ExportForbiddenError);
+    await expect(listAgencyExportData(db, unassignedCoordinator)).rejects.toBeInstanceOf(ExportNotFoundError);
+
+    await decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 1, status: "RECEIVED",
+    });
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportEligibilityError);
+    await decideAgencyAcceptance(db, agencyCoordinator, approved.acceptanceId, {
+      expectedVersion: 2, status: "ACCEPTED",
+    });
+    const generated = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    });
+    await expect(confirmAgencyExportUpload(db, agencyCoordinator, generated.id, { expectedStatus: "DOWNLOADED" }))
+      .rejects.toBeInstanceOf(ExportConflictError);
+    const foreignCoordinator = await engine.query<{ id: string }>(
+      `INSERT INTO users (email, password_hash, display_name)
+       VALUES ('agency-foreign-export@example.test', 'synthetic', 'Cizí koordinátor') RETURNING id`,
+    );
+    await engine.query(
+      "INSERT INTO agency_memberships (user_id, role) VALUES ($1, 'agency_coordinator')",
+      [foreignCoordinator.rows[0].id],
+    );
+    await assignAgencyCoordinator(db, agencyAdmin, {
+      email: "agency-foreign-export@example.test",
+      workspaceSlug: "approval-client-b",
+    });
+    await expect(getAgencyExportBatch(db, requester, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(getAgencyExportBatch(db, unassignedCoordinator, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(getAgencyExportBatch(db, foreignCoordinator.rows[0].id, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(getAgencyExportBatch(db, agencyAdmin, generated.id)).rejects.toBeInstanceOf(ExportForbiddenError);
+    await expect(downloadAgencyExport(db, unassignedCoordinator, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(downloadAgencyExport(db, admin, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(downloadAgencyExport(db, agencyAdmin, generated.id)).rejects.toBeInstanceOf(ExportForbiddenError);
+    await expect(confirmAgencyExportUpload(db, requester, generated.id, { expectedStatus: "DOWNLOADED" }))
+      .rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(confirmAgencyExportUpload(db, agencyAdmin, generated.id, { expectedStatus: "DOWNLOADED" }))
+      .rejects.toBeInstanceOf(ExportForbiddenError);
+    await expect(getAgencyExportBatch(db, agencyCoordinator, generated.id)).resolves.toMatchObject({
+      id: generated.id,
+      revisionId: approved.revisionId,
+      status: "GENERATED",
+    });
+    await expect(listAgencyExportData(db, agencyCoordinator)).resolves.toMatchObject({
+      profiles: expect.arrayContaining([
+        expect.objectContaining({ profileKey: "PROMOPILOT_CANONICAL", version: 1, generatable: true }),
+        expect.objectContaining({ profileKey: "REFERENCE_PROMOPLAN_UNVERIFIED", verified: false, available: false, generatable: false }),
+      ]),
+      batches: [expect.objectContaining({ id: generated.id, status: "GENERATED" })],
+    });
+    await expect(downloadAgencyExport(db, foreignCoordinator.rows[0].id, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(confirmAgencyExportUpload(db, foreignCoordinator.rows[0].id, generated.id, {
+      expectedStatus: "DOWNLOADED",
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+    await engine.query("DELETE FROM agency_workspace_assignments WHERE coordinator_user_id = $1", [agencyCoordinator]);
+    await expect(getAgencyExportBatch(db, agencyCoordinator, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(downloadAgencyExport(db, agencyCoordinator, generated.id)).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(confirmAgencyExportUpload(db, agencyCoordinator, generated.id, {
+      expectedStatus: "DOWNLOADED",
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportNotFoundError);
+  });
+
+  it("round-trips the exact frozen snapshots as text, preserves strings, and confirms only the batch", async () => {
+    const chain = await createChain(db, requester, { workspaceId: workspace, code: "XLS", name: "Řetězec" });
+    const store = await createStore(db, requester, storeInputSchema.parse({
+      workspaceId: workspace,
+      chainId: chain.id,
+      storeCode: "000042",
+      name: "Prodejna Žižkov",
+      street: "Česká 12",
+      city: "Říčany",
+    }));
+    const panel = await createStorePanel(db, requester, {
+      workspaceId: workspace, name: "Panel XLSX", storeIds: [store.id], acknowledgeUnserviceable: false,
+    });
+    const definition = questionnaireDefinitionSchema.parse({
+      title: "Kontrola Řetězce \ud83d\ude00",
+      questions: [{ id: "40000000-0000-4000-8000-000000000099", type: "text", label: "Řada", required: true }],
+    });
+    const questionnaire = await createQuestionnaire(db, admin, {
+      workspaceId: workspace, key: "export-canonical", name: "Export canonical", definition,
+    });
+    await publishQuestionnaireVersion(db, admin, questionnaire.versionId, 1);
+    const { promotion, approved } = await prepareAcceptedPromotion({
+      code: "000PROMO",
+      title: '=HYPERLINK("https://invalid.example")',
+      productName: "=1+1",
+      startDate: "2026-10-28",
+      endDate: "2026-11-03",
+      questionnaireVersionId: questionnaire.versionId,
+      panelRevisionId: panel.currentRevisionId,
+    }, [chain.id]);
+    await engine.query(
+      "UPDATE stores SET is_active = false, is_serviceable = false, store_code = 'CHANGED', name = 'Changed live store' WHERE id = $1",
+      [store.id],
+    );
+    const batch = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    });
+    expect(batch).toMatchObject({
+      profileKey: "PROMOPILOT_CANONICAL",
+      operation: "CREATE",
+      status: "GENERATED",
+      filename: "promopilot_000PROMO_r1_canonical_v1.xlsx",
+    });
+
+    const firstDownload = await downloadAgencyExport(db, agencyCoordinator, batch.id);
+    const downloadedAt = (await getAgencyExportBatch(db, agencyCoordinator, batch.id)).downloadedAt;
+    const repeatedDownload = await downloadAgencyExport(db, agencyCoordinator, batch.id);
+    expect(repeatedDownload.bytes).toEqual(firstDownload.bytes);
+    expect(createHash("sha256").update(firstDownload.bytes).digest("hex")).toBe(batch.sha256);
+    expect(repeatedDownload.sha256).toBe(firstDownload.sha256);
+    expect((await getAgencyExportBatch(db, agencyCoordinator, batch.id)).downloadedAt).toEqual(downloadedAt);
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Uint8Array.from(firstDownload.bytes).buffer);
+    const promotionSheet = workbook.getWorksheet("Promotion Revision");
+    const storeSheet = workbook.getWorksheet("Store Snapshot");
+    expect(promotionSheet).toBeDefined();
+    expect(storeSheet).toBeDefined();
+    const productCell = promotionSheet!.getCell("H2");
+    expect(productCell.value).toBe("=1+1");
+    expect(productCell.type).toBe(ExcelJS.ValueType.String);
+    expect(productCell.formula).toBeUndefined();
+    expect(promotionSheet!.getCell("D2").value).toBe("000PROMO");
+    expect(promotionSheet!.getCell("J2").value).toBe("2026-10-28");
+    expect(promotionSheet!.getCell("K2").value).toBe("2026-11-03");
+    const revisionSnapshot = JSON.parse(String(promotionSheet!.getCell("L2").value)) as Record<string, unknown>;
+    expect(revisionSnapshot.productName).toBe("=1+1");
+    expect(revisionSnapshot).not.toHaveProperty("stores");
+    expect(revisionSnapshot).not.toHaveProperty("created_by");
+    expect(workbook.worksheets).toHaveLength(2);
+    for (const sheet of workbook.worksheets) {
+      sheet.eachRow((row) => row.eachCell((cell) => {
+        expect(cell.formula).toBeUndefined();
+        expect([ExcelJS.ValueType.String, ExcelJS.ValueType.Boolean]).toContain(cell.type);
+      }));
+    }
+    expect(promotionSheet!.getCell("M2").value).toBe("TEMPLATE");
+    expect(promotionSheet!.getCell("N2").value).toBe(questionnaire.versionId);
+    expect(JSON.parse(String(promotionSheet!.getCell("Q2").value))).toEqual(definition);
+    expect(storeSheet!.getCell("B2").value).toBe(approved.revisionId);
+    expect(storeSheet!.getCell("D2").value).toBe("XLS");
+    expect(storeSheet!.getCell("F2").value).toBe("000042");
+    expect(storeSheet!.getCell("G2").value).toBe("Prodejna Žižkov");
+    expect(storeSheet!.getCell("H2").value).toBe("Česká 12");
+    expect(storeSheet!.getCell("I2").value).toBe("Říčany");
+    expect(storeSheet!.getCell("J2").value).toBe(true);
+    expect(storeSheet!.getCell("K2").value).toBe(true);
+    await expect(engine.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM export_batch_item_stores
+        WHERE batch_id = $1 AND revision_id = $2 AND store_id = $3`,
+      [batch.id, approved.revisionId, store.id],
+    )).resolves.toMatchObject({ rows: [{ count: 1 }] });
+    await expect(engine.query<{ acceptedRevisionId: string; status: string }>(
+      `SELECT promotion.accepted_revision_id AS "acceptedRevisionId", acceptance.status
+         FROM promotions promotion JOIN agency_acceptances acceptance
+           ON acceptance.promotion_id = promotion.id
+        WHERE promotion.id = $1 AND acceptance.id = $2`,
+      [promotion.id, approved.acceptanceId],
+    )).resolves.toMatchObject({ rows: [{ acceptedRevisionId: approved.revisionId, status: "ACCEPTED" }] });
+
+    await expect(confirmAgencyExportUpload(db, agencyCoordinator, batch.id, {
+      expectedStatus: "DOWNLOADED",
+      note: "Soubor ručně předán k importu.",
+      reference: "IMP-2026-42",
+    }))
+      .resolves.toMatchObject({ status: "UPLOAD_CONFIRMED" });
+    await expect(getAgencyExportBatch(db, agencyCoordinator, batch.id)).resolves.toMatchObject({
+      status: "UPLOAD_CONFIRMED",
+      confirmationNote: "Soubor ručně předán k importu.",
+      confirmationReference: "IMP-2026-42",
+    });
+    await expect(downloadAgencyExport(db, agencyCoordinator, batch.id)).resolves.toMatchObject({
+      bytes: firstDownload.bytes,
+      sha256: firstDownload.sha256,
+    });
+    for (const reference of ["IMP-2026-42", "DIFFERENT"]) {
+      await expect(confirmAgencyExportUpload(db, agencyCoordinator, batch.id, {
+        expectedStatus: "DOWNLOADED", reference,
+      })).rejects.toBeInstanceOf(ExportConflictError);
+    }
+    await expect(engine.query(
+      "UPDATE export_batches SET artifact_bytes = ''::bytea WHERE id = $1", [batch.id],
+    )).rejects.toThrow("artifact is immutable");
+  });
+
+  it("exports only the effective revision and carries CHANGE/CANCEL operation and exact reason", async () => {
+    const { promotion, approved: original } = await prepareAcceptedPromotion();
+    const originalBatch = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: original.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    });
+    const originalArtifact = await downloadAgencyExport(db, agencyCoordinator, originalBatch.id);
+    const change = await appendPromotionDraftRevision(db, requester, promotion.id, promotionRevisionInputSchema.parse({
+      expectedVersion: 1,
+      changeReason: "Změna termínu a zadání akce.",
+      title: "Podzimní promoce změna",
+      productName: "Káva 250 g",
+      type: "CDU",
+      startDate: "2026-11-03",
+      endDate: "2026-11-16",
+      questionnaire: { mode: "NONE" },
+    }));
+    const changeRequest = await submitPromotionForApproval(db, requester, promotion.id, 2);
+    await decideApprovalRequest(db, approverA, changeRequest.requestId, { expectedVersion: 1, decision: "APPROVE" });
+    const changeAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [change.revisionId],
+    );
+    await decideAgencyAcceptance(db, agencyCoordinator, changeAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, changeAcceptance.rows[0].id, { expectedVersion: 2, status: "ACCEPTED" });
+
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: original.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportEligibilityError);
+    const changeBatch = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: changeAcceptance.rows[0].id,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    });
+    const changeArtifact = await downloadAgencyExport(db, agencyCoordinator, changeBatch.id);
+    const changeWorkbook = new ExcelJS.Workbook();
+    await changeWorkbook.xlsx.load(Uint8Array.from(changeArtifact.bytes).buffer);
+    expect(changeWorkbook.getWorksheet("Promotion Revision")!.getCell("E2").value).toBe("CHANGE");
+    expect(changeWorkbook.getWorksheet("Promotion Revision")!.getCell("F2").value).toBe("Změna termínu a zadání akce.");
+
+    const cancellation = await createPromotionCancellation(db, requester, promotion.id, {
+      expectedVersion: 2,
+      reason: "Klient ruší akci po změně plánu.",
+    });
+    const cancelRequest = await submitPromotionForApproval(db, requester, promotion.id, cancellation.revisionNo);
+    await decideApprovalRequest(db, approverA, cancelRequest.requestId, { expectedVersion: 1, decision: "APPROVE" });
+    const cancelAcceptance = await engine.query<{ id: string }>(
+      "SELECT id FROM agency_acceptances WHERE revision_id = $1", [cancellation.revisionId],
+    );
+    await decideAgencyAcceptance(db, agencyCoordinator, cancelAcceptance.rows[0].id, { expectedVersion: 1, status: "RECEIVED" });
+    await decideAgencyAcceptance(db, agencyCoordinator, cancelAcceptance.rows[0].id, { expectedVersion: 2, status: "ACCEPTED" });
+    const cancelBatch = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: cancelAcceptance.rows[0].id,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    });
+    const cancelArtifact = await downloadAgencyExport(db, agencyCoordinator, cancelBatch.id);
+    const cancelWorkbook = new ExcelJS.Workbook();
+    await cancelWorkbook.xlsx.load(Uint8Array.from(cancelArtifact.bytes).buffer);
+    expect(cancelWorkbook.getWorksheet("Promotion Revision")!.getCell("E2").value).toBe("CANCEL");
+    expect(cancelWorkbook.getWorksheet("Promotion Revision")!.getCell("F2").value).toBe("Klient ruší akci po změně plánu.");
+    await confirmAgencyExportUpload(db, agencyCoordinator, originalBatch.id, {
+      expectedStatus: "DOWNLOADED", reference: "Historical upload",
+    });
+    await expect(downloadAgencyExport(db, agencyCoordinator, originalBatch.id)).resolves.toEqual(originalArtifact);
+    expect((await getAgencyExportBatch(db, agencyCoordinator, cancelBatch.id)).status).toBe("DOWNLOADED");
+    expect((await getAgencyExportBatch(db, agencyCoordinator, changeBatch.id)).status).toBe("DOWNLOADED");
+  });
+
+  it("rolls back the artifact and batch if normalized item insertion fails", async () => {
+    const { approved } = await prepareAcceptedPromotion();
+    await engine.exec(`
+      CREATE FUNCTION fail_export_item_test() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'forced export item failure'; END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER fail_export_item_test
+        BEFORE INSERT ON export_batch_items
+        FOR EACH ROW EXECUTE FUNCTION fail_export_item_test();
+    `);
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId,
+      profileKey: "PROMOPILOT_CANONICAL",
+      profileVersion: 1,
+    })).rejects.toThrow("forced export item failure");
+    await expect(engine.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM export_batches",
+    )).resolves.toMatchObject({ rows: [{ count: 0 }] });
+    await engine.exec("DROP TRIGGER fail_export_item_test ON export_batch_items; DROP FUNCTION fail_export_item_test();");
+  });
+
+  it("fails closed without a batch for oversized UTF-16 questionnaire JSON and invalid XML text", async () => {
+    const definition = questionnaireDefinitionSchema.parse({
+      title: "Large but valid questionnaire",
+      questions: Array.from({ length: 20 }, () => ({
+        id: randomUUID(), type: "text", label: "Question", helpText: "\ud83d\ude00".repeat(1000), required: false,
+      })),
+    });
+    expect(JSON.stringify(definition).length).toBeGreaterThan(32_767);
+    const questionnaire = await createQuestionnaire(db, admin, {
+      workspaceId: workspace, key: "oversized-export", name: "Oversized", definition,
+    });
+    await publishQuestionnaireVersion(db, admin, questionnaire.versionId, 1);
+    const { approved } = await prepareAcceptedPromotion({ questionnaireVersionId: questionnaire.versionId });
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    })).rejects.toThrow("questionnaire_snapshot_json");
+    const invalid = await prepareAcceptedPromotion({ productName: "Invalid\u0001XML" });
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: invalid.approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    })).rejects.toBeInstanceOf(ExportValidationError);
+    expect((await engine.query("SELECT id FROM export_batches")).rows).toEqual([]);
+    expect((await engine.query("SELECT batch_id FROM export_batch_items")).rows).toEqual([]);
+  });
+
+  it("rejects unknown questionnaire metadata rather than leaking or silently losing it", async () => {
+    const questionnaire = await createQuestionnaire(db, admin, {
+      workspaceId: workspace, key: "private-metadata", name: "Metadata",
+      definition: questionnaireDefinitionSchema.parse({
+        title: "Questionnaire", questions: [], metadata: { internalNote: "PRIVATE" },
+      }),
+    });
+    await publishQuestionnaireVersion(db, admin, questionnaire.versionId, 1);
+    const { approved } = await prepareAcceptedPromotion({ questionnaireVersionId: questionnaire.versionId });
+    await expect(generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    })).rejects.toThrow("metadata");
+    expect((await engine.query("SELECT id FROM export_batches")).rows).toEqual([]);
+  });
+
+  it("enforces the exact revision JSON UTF-16 boundary, store cap and paginated history", async () => {
+    const { approved } = await prepareAcceptedPromotion({ productName: "0001234567890123" });
+    const input = { acceptanceId: approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1 } as const;
+    function withPayload(snapshot: unknown, tooManyStores = false): Database {
+      return {
+        ...db,
+        connect: async () => {
+          const client = await db.connect();
+          return {
+            release: () => client.release(),
+            query: async <Row>(text: string, values: readonly unknown[] = []) => {
+              const result = await client.query<Row>(text, values);
+              if (text.includes('revision.snapshot AS "revisionSnapshot"')) {
+                return { rows: result.rows.map((row) => ({ ...row, revisionSnapshot: snapshot }) as Row) };
+              }
+              if (tooManyStores && text.includes("FROM promotion_revision_stores") && text.includes('chain_id AS "chainId"')) {
+                return { rows: Array.from({ length: 10_001 }, () => result.rows[0]) };
+              }
+              return result;
+            },
+          };
+        },
+      };
+    }
+    const overhead = JSON.stringify({ title: "", panel: null, questionnaire: null }).length;
+    const title = "a".repeat(32_767 - overhead);
+    const batch = await generateAgencyExport(withPayload({ title, internalNote: "DO NOT EXPORT" }), agencyCoordinator, input);
+    const artifact = await downloadAgencyExport(db, agencyCoordinator, batch.id);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Uint8Array.from(artifact.bytes).buffer);
+    const cell = String(workbook.getWorksheet("Promotion Revision")!.getCell("L2").value);
+    expect(cell.length).toBe(32_767);
+    expect(JSON.parse(cell)).toEqual({ title, panel: null, questionnaire: null });
+    expect(workbook.getWorksheet("Promotion Revision")!.getCell("H2").value).toBe("0001234567890123");
+    await expect(generateAgencyExport(withPayload({ title: `${title}x` }), agencyCoordinator, input)).rejects.toThrow("revision_snapshot_json");
+    await expect(generateAgencyExport(withPayload({}, true), agencyCoordinator, input)).rejects.toThrow("10 000");
+    expect((await engine.query("SELECT id FROM export_batches")).rows).toEqual([{ id: batch.id }]);
+    const second = await generateAgencyExport(db, agencyCoordinator, input);
+    const pageOne = await listAgencyExportData(db, agencyCoordinator, { page: 1, pageSize: 1 });
+    const pageTwo = await listAgencyExportData(db, agencyCoordinator, { page: 2, pageSize: 1 });
+    expect(pageOne).toMatchObject({ page: 1, hasMore: true });
+    expect(pageTwo).toMatchObject({ page: 2, hasMore: false });
+    expect(new Set([...pageOne.batches, ...pageTwo.batches].map((item) => item.id))).toEqual(new Set([batch.id, second.id]));
+    await expect(listAgencyExportData(db, agencyCoordinator, { pageSize: 1000 })).rejects.toBeInstanceOf(ExportValidationError);
+  });
+
+  it("rejects artifact/profile tampering, late children and forged or incomplete SQL batches", async () => {
+    const { approved } = await prepareAcceptedPromotion();
+    const batch = await generateAgencyExport(db, agencyCoordinator, {
+      acceptanceId: approved.acceptanceId, profileKey: "PROMOPILOT_CANONICAL", profileVersion: 1,
+    });
+    for (const statement of [
+      "UPDATE export_batches SET sealed = false WHERE id = $1",
+      "UPDATE export_batches SET operation = 'CANCEL' WHERE id = $1",
+      "DELETE FROM export_batches WHERE id = $1",
+      "UPDATE export_batch_items SET operation = 'CANCEL' WHERE batch_id = $1",
+      "DELETE FROM export_batch_items WHERE batch_id = $1",
+      "DELETE FROM export_batch_item_stores WHERE batch_id = $1",
+      "UPDATE export_batch_item_stores SET store_id = gen_random_uuid() WHERE batch_id = $1",
+      "INSERT INTO export_batch_items SELECT * FROM export_batch_items WHERE batch_id = $1",
+      "INSERT INTO export_batch_item_stores SELECT * FROM export_batch_item_stores WHERE batch_id = $1",
+      "UPDATE export_profile_versions SET version_no = 2 WHERE id = (SELECT profile_version_id FROM export_batches WHERE id = $1)",
+      "UPDATE export_profiles SET display_name = 'Tampered' WHERE id = (SELECT profile_id FROM export_profile_versions WHERE id = (SELECT profile_version_id FROM export_batches WHERE id = $1))",
+    ]) {
+      await expect(engine.query(statement, [batch.id])).rejects.toThrow();
+    }
+    const clone = `INSERT INTO export_batches
+      (workspace_id, promotion_id, revision_id, profile_version_id, operation, requesting_actor_id,
+       artifact_filename, artifact_mime_type, artifact_bytes, artifact_sha256, status, downloaded_at)
+      SELECT workspace_id, promotion_id, revision_id, profile_version_id, operation, requesting_actor_id,
+        artifact_filename, artifact_mime_type, artifact_bytes, artifact_sha256, 'GENERATED', NULL
+      FROM export_batches WHERE id = $1 RETURNING id`;
+    for (const attempt of ["missing-item", "missing-stores", "wrong-operation", "foreign-tenant", "unassigned", "initial-state", "unverified", "wrong-hash"]) {
+      await engine.query("BEGIN");
+      try {
+        let statement = clone;
+        if (attempt === "foreign-tenant") statement = statement.replace("SELECT workspace_id,", `SELECT '${foreignWorkspace}'::uuid,`);
+        if (attempt === "unassigned") statement = statement.replace("operation, requesting_actor_id,\n        artifact", `operation, '${unassignedCoordinator}'::uuid,\n        artifact`);
+        if (attempt === "initial-state") statement = statement.replace("'GENERATED', NULL", "'DOWNLOADED', now()");
+        if (attempt === "wrong-operation") statement = statement.replace("profile_version_id, operation, requesting_actor_id,\n        artifact", "profile_version_id, 'CANCEL', requesting_actor_id,\n        artifact");
+        if (attempt === "unverified") statement = statement.replace("revision_id, profile_version_id, operation, requesting_actor_id,\n        artifact", "revision_id, (SELECT version.id FROM export_profile_versions version JOIN export_profiles profile ON profile.id = version.profile_id WHERE profile.profile_key = 'REFERENCE_PROMOPLAN_UNVERIFIED'), operation, requesting_actor_id,\n        artifact");
+        if (attempt === "wrong-hash") statement = statement.replace("artifact_bytes, artifact_sha256, 'GENERATED'", "artifact_bytes, repeat('0', 64), 'GENERATED'");
+        const expectedError: Record<string, string> = {
+          "missing-item": "sealed exact item", "missing-stores": "full frozen stores",
+          "wrong-operation": "approved accepted exact operation", "foreign-tenant": "effective accepted revision",
+          unassigned: "assigned coordinator", "initial-state": "start GENERATED", unverified: "profile is not supported",
+          "wrong-hash": "check constraint",
+        };
+        await expect((async () => {
+          const created = await engine.query<{ id: string }>(statement, [batch.id]);
+          if (attempt === "missing-stores") {
+            await engine.query(`INSERT INTO export_batch_items
+              SELECT $1, workspace_id, promotion_id, revision_id, operation FROM export_batches WHERE id = $1`, [created.rows[0].id]);
+          }
+          await engine.query("UPDATE export_batches SET sealed = true WHERE id = $1", [created.rows[0].id]);
+          await engine.query("COMMIT");
+        })()).rejects.toThrow(expectedError[attempt]);
+      } finally {
+        await engine.query("ROLLBACK");
+      }
+      expect((await engine.query("SELECT id FROM export_batches")).rows).toEqual([{ id: batch.id }]);
+    }
   });
 });
