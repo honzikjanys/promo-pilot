@@ -32,7 +32,7 @@ describe("agency migration", () => {
       ...queryable,
       connect: async () => ({ query: queryable.query.bind(queryable), release: () => undefined }),
     };
-    await applyMigrations(db, migrationDirectory, migrationNames.slice(0, -3));
+    await applyMigrations(db, migrationDirectory, migrationNames.filter((name) => name < "010"));
 
     const users = await engine.query<{ id: string }>(
       `INSERT INTO users (email, password_hash, display_name)
@@ -155,7 +155,7 @@ describe("agency migration", () => {
       [unapprovedPromotion.id],
     );
 
-    await applyMigrations(db, migrationDirectory, [migrationNames.at(-3)!]);
+    await applyMigrations(db, migrationDirectory, ["010_agency_acceptance.sql"]);
     await engine.query("UPDATE stores SET is_active = NOT is_active WHERE id = $1", [store.id]);
     const panelRevisionBeforeMigration = await engine.query<{
       id: string;
@@ -190,7 +190,7 @@ describe("agency migration", () => {
       [promotion.revisionId],
     );
     expect(panelStoresBeforeMigration.rows[0]?.isActive).toBe(true);
-    await applyMigrations(db, migrationDirectory, [migrationNames.at(-2)!]);
+    await applyMigrations(db, migrationDirectory, ["011_revision_operations.sql"]);
     await expect(engine.query<{ revisionNo: number; revisionOperation: string; changeReason: string | null }>(
       `SELECT revision_no AS "revisionNo", revision_operation AS "revisionOperation", change_reason AS "changeReason"
          FROM promotion_revisions WHERE promotion_id = $1 ORDER BY revision_no`, [unapprovedPromotion.id],
@@ -274,7 +274,7 @@ describe("agency migration", () => {
          FROM promotion_revisions WHERE id = $1`,
       [unapprovedPromotion.revisionId],
     )).rejects.toThrow("promotion changes require a meaningful bounded reason");
-    await applyMigrations(db, migrationDirectory, [migrationNames.at(-1)!]);
+    await applyMigrations(db, migrationDirectory, ["012_versioned_exports.sql"]);
     await expect(engine.query<{ profileKey: string; verified: boolean; available: boolean; generatable: boolean }>(
       `SELECT profile.profile_key AS "profileKey", version.verified, version.available, version.generatable
          FROM export_profiles profile
@@ -284,7 +284,7 @@ describe("agency migration", () => {
       { profileKey: "PROMOPILOT_CANONICAL", verified: true, available: true, generatable: true },
       { profileKey: "REFERENCE_PROMOPLAN_UNVERIFIED", verified: false, available: false, generatable: false },
     ] });
-    await applyMigrations(db, migrationDirectory, [migrationNames.at(-1)!]);
+    await applyMigrations(db, migrationDirectory, ["012_versioned_exports.sql"]);
     await expect(engine.query<{ count: number }>(
       "SELECT count(*)::int AS count FROM export_profile_versions",
     )).resolves.toMatchObject({ rows: [{ count: 2 }] });

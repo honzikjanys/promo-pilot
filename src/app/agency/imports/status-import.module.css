@@ -1,0 +1,22 @@
+.portal { display: grid; gap: 20px; min-width: 0; }
+.portal > label { max-width: 460px; }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 16px 0; }
+.grid label { min-width: 0; overflow-wrap: anywhere; }
+.grid input, .grid select { min-width: 0; }
+.portal textarea { width: 100%; min-height: 80px; padding: 10px; border: 1px solid #bac6c3; border-radius: 3px; font: inherit; }
+.portal textarea:focus-visible { outline: 3px solid #e4ad4f; outline-offset: 2px; }
+.checkbox { display: flex; align-items: center; gap: 8px; }
+.checkbox input { width: 18px; min-height: 18px; }
+.scroll { overflow-x: auto; margin: 16px 0; max-width: 100%; }
+.scroll table { border-collapse: collapse; width: 100%; table-layout: fixed; min-width: 700px; text-align: left; font-size: 13px; }
+.scroll th, .scroll td { padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.scroll th { background: #e8eeea; }
+.scroll caption { text-align: left; padding: 8px 0; color: var(--muted); }
+.scroll p { margin-bottom: 6px; }
+.portal details { margin: 16px 0; overflow-wrap: anywhere; }
+.portal details summary { cursor: pointer; }
+.portal dl > div { display: grid; grid-template-columns: 1fr 1fr; padding: 6px 0; }
+.portal dd { margin: 0; }
+.batches { list-style: none; padding: 0; }
+.batches li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } .portal h2 { font-size: 20px; } }

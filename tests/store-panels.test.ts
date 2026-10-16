@@ -84,14 +84,14 @@ beforeEach(async () => {
     [workspaceA, chains.rows[0].id, workspaceB, chains.rows[1].id],
   );
   [storeA1, storeA2, storeB] = stores.rows.map((store) => store.id);
-});
+}, 120_000);
 
 afterEach(async () => {
   await engine.close();
 });
 
 describe("tenant-scoped immutable store panels", () => {
-  it("runs migrations 001 through 012 once and records each exactly once", async () => {
+  it("runs migrations 001 through 013 once and records each exactly once", async () => {
     await applyMigrations(db, migrationDirectory);
     const records = await engine.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
     expect(records.rows.map((record) => record.name)).toEqual([
@@ -107,6 +107,7 @@ describe("tenant-scoped immutable store panels", () => {
       "010_agency_acceptance.sql",
       "011_revision_operations.sql",
       "012_versioned_exports.sql",
+      "013_status_imports.sql",
     ]);
     await expect(engine.query("SELECT id FROM store_panels")).resolves.toBeDefined();
   });

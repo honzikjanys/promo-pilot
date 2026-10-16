@@ -17,6 +17,7 @@ export const migrationNames = [
   "010_agency_acceptance.sql",
   "011_revision_operations.sql",
   "012_versioned_exports.sql",
+  "013_status_imports.sql",
 ];
 
 export async function applyMigrations(
