@@ -41,7 +41,30 @@ Pro klientem schválenou a agenturou přijatou účinnou revizi lze vytvořit je
 
 Dávka ukládá původní bytes a SHA-256 do neveřejné DB; opětovné autorizované stažení vrací stejný soubor i po změně akce. Stažení mění pouze dávku na `DOWNLOADED`. Následné ruční potvrzení nahrání je tvrzení koordinátora v PromoPilot, nikoli ověření stavu SalesApp. Potvrzení starší dávky neoznačí novější revizi za předanou.
 
-Limity: jedna revize na dávku, 1–10 000 prodejen, nejvýše 32 767 jednotek UTF-16 na textovou buňku a 10 MiB textu i výsledného souboru. Nepřenosný obsah se odmítne bez zkrácení a bez uložení dávky. Hromadný/rozdílový export, samostatný průvodce náhledem a přenos příloh zatím chybí; import výsledných statusů není implementovaný.
+Limity exportu: jedna revize na dávku, 1–10 000 prodejen, nejvýše 32 767 jednotek UTF-16 na textovou buňku a 10 MiB textu i výsledného souboru. Nepřenosný obsah se odmítne bez zkrácení a bez uložení dávky. Hromadný/rozdílový export, samostatný průvodce náhledem exportu a přenos příloh zatím chybí. Samostatný status import je popsán níže.
+
+## Import výsledných statusů
+
+Import v `/agency/imports` vyžaduje migrace 001–013 a koordinátora výslovně přiřazeného ke zvolenému pracovnímu prostoru. Workspace určuje uživatel v autorizovaném výběru, nikoli obsah souboru. Migrace 013 zde nebyla aplikována na uživatelskou DB.
+
+Vyber soubor, pojmenuj zdrojový systém (např. `manual-control`) a načti sloupce. CSV přijímá UTF-8 včetně BOM, čárku, středník nebo tabulátor a uvozované hodnoty; nejednoznačný oddělovač zvol ručně. U XLSX nejprve vyber konkrétní list a znovu načti sloupce. Potom přiřaď hlavičky polím a každou hodnotu zdrojového statusu výslovně mapuj na `OK`, `PARTIAL`, `ISSUE`, `UNKNOWN` nebo `NOT_APPLICABLE`.
+
+Minimální syntetický příklad (kódy musí existovat ve zmrazeném přijatém rozsahu):
+
+```csv
+promotion_code;chain_code;store_code;observed_at;status;source_record_id
+DEMO-001;BIL;00123;2026-01-12T10:00:00+01:00;OK;control-001
+```
+
+Čas přijímá pouze ISO text s explicitním offsetem nebo `Z`; samotné datum `YYYY-MM-DD` se ukládá s přesností data, nikoli jako přesná půlnoc. V XLSX musí být všechny buňky textové; excelová čísla/datumové buňky a lokální datumové formáty se odmítají. Kódy prodejen uchovávej jako text s úvodními nulami.
+
+Vytvoření náhledu ještě nevkládá pozorování. Náhled ukáže chyby, duplicity a kontroly mimo termín. Celá dávka se potvrdí atomicky až bez chyb; kontroly mimo termín navíc vyžadují potvrzení a zdůvodnění. Budoucí čas je chyba. Bez `promotion_revision` je výsledek označen „Revize výsledku neověřena“ a rozsah se ověřuje proti právě přijaté revizi; změna rozsahu mezi náhledem a potvrzením vyžaduje nový náhled.
+
+`source_record_id` je unikátní v rámci workspace a zdroje. Stejný obsah je duplicita beze změny; jiný obsah pod stejným ID vyžaduje dosud nepodporovanou opravu a import se zablokuje. Bez ID se používá SHA-256 uspořádaných, oříznutých původních polí, zdroje a normalizovaného času/statusu; hash nezahrnuje dávku, čas nahrání ani odvozenou revizi. Rozporné výsledky ve stejném čase či nejednoznačném dni se neslučují náhodně. Poslední pozorování se vybírá podle času kontroly, nikoli pořadí importu. `NOT_APPLICABLE` samo o sobě není schválená výjimka pro metriky.
+
+V přehledu je poslední pozorování i celá historie, zdroj, přesnost kontroly, důvod a bezpečný odkaz. Odkazy na důkazy musí být HTTP(S) bez přihlašovacích údajů, query i fragmentu; server je nestahuje.
+
+Limity: 5 MiB soubor, 1 000 datových řádků, 32 sloupců a 4 000 znaků v buňce. XLSX preflight kontroluje všechny listy; odmítá makra, formule, rich text, sloučené buňky, externí objekty, neplatné rozsahy a ID listů mimo 1–32. ZIP má nejvýše 256 položek a 20 MiB rozbaleného obsahu. Částečné importy, aktualizační opravy a uložené opakovaně použitelné profily zatím nejsou dostupné; mapování každé dávky je neměnné.
 
 ## Lokální záloha a obnova pro ověření
 
