@@ -29,6 +29,20 @@ Po aplikaci migrací lze explicitně vložit nebo ověřit sdílené výchozí �
 
 Demo e-maily jsou `kam@northstar.local` a `kam@morning.local`; oběma odpovídá `DEMO_SEED_PASSWORD` z lokálního `.env`. Heslo si zobraz pouze lokálně otevřením `.env` v editoru a přečtením příslušné hodnoty při přihlašování. Nevypisuj `.env` příkazem, do terminálu, logu ani screenshotu a nikomu ho neposílej. Seed při opakování existujícím účtům heslo nemění; změna hodnoty v `.env` sama o sobě již vytvořené účty nepřihlásí novým heslem.
 
+## Agenturní portál a XLSX export
+
+Export vyžaduje migrace 001–012. Před jejich aplikací ověř lokální databázi a vytvoř zálohu postupem níže. V této etapě vývoje nebyly migrace aplikovány na uživatelský volume.
+
+Prvního správce agentury lze jednorázově nastavit pro existující účet příkazem `npm run db:bootstrap-agency-admin -- --email existujici@uzivatel.cz`. Příkaz mění oprávnění daného účtu, nikoli jeho heslo; odmítá produkční prostředí, vzdálenou PostgreSQL i již existujícího prvního správce. Spusť jej pouze po ověření cílové lokální DB a identity účtu. Demo účty se automaticky nepovyšují. Bootstrap zde nebyl spuštěn.
+
+Správce v `/agency/admin` přiřadí existujícího uživatele jako koordinátora konkrétnímu workspace podle jeho slugu. Správce tím sám nezíská právo číst ani exportovat klientské zadání. Koordinátor v `/agency` pracuje jen s přiřazenými prostory.
+
+Pro klientem schválenou a agenturou přijatou účinnou revizi lze vytvořit jednu dávku **PromoPilot kanonický XLSX v1**. Sešit obsahuje listy `Promotion Revision` a `Store Snapshot`: přesnou revizi, operaci CREATE/CHANGE/CANCEL, důvod, dotazník a zmrazené prodejny. Jde o vlastní datový kontrakt PromoPilot, ne potvrzený importní formát SalesApp. **Referenční promoplán — neověřený** je viditelný, ale generování je zablokované.
+
+Dávka ukládá původní bytes a SHA-256 do neveřejné DB; opětovné autorizované stažení vrací stejný soubor i po změně akce. Stažení mění pouze dávku na `DOWNLOADED`. Následné ruční potvrzení nahrání je tvrzení koordinátora v PromoPilot, nikoli ověření stavu SalesApp. Potvrzení starší dávky neoznačí novější revizi za předanou.
+
+Limity: jedna revize na dávku, 1–10 000 prodejen, nejvýše 32 767 jednotek UTF-16 na textovou buňku a 10 MiB textu i výsledného souboru. Nepřenosný obsah se odmítne bez zkrácení a bez uložení dávky. Hromadný/rozdílový export, samostatný průvodce náhledem a přenos příloh zatím chybí; import výsledných statusů není implementovaný.
+
 ## Lokální záloha a obnova pro ověření
 
 Záloha čte pouze databázi lokální Compose služby `postgres`. Helper nepoužívá `npm`, nespouští službu, migraci ani seed. Zálohy mohou obsahovat citlivá lokální data; ukládej je chráněně. Složka `backups/` je ignorována Gitem.
