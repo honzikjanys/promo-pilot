@@ -1,0 +1,13 @@
+.panel {
+  margin: 2rem 0;
+  padding: 1.25rem;
+  border: 1px solid #d5dce5;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.panel button, .panel select, .panel textarea { margin: 0.3rem; max-width: 100%; }
+.panel :focus-visible { outline: 3px solid #185a9d; outline-offset: 2px; }
+.choice { display: block; margin: 0.4rem 0; }
+.detail { border-top: 1px solid #d5dce5; margin-top: 1rem; }
+.detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.detail textarea { display: block; width: min(100%, 40rem); min-height: 6rem; }

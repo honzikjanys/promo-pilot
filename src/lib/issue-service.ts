@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Database, Queryable, TransactionClient } from "@/lib/db-types";
+import { BUSINESS_TIME_ZONE } from "@/lib/status-import-contract";
 
 export class IssueForbidden extends Error {}
 export class IssueNotFound extends Error {}
@@ -94,6 +95,103 @@ const authorizedPromotion = `(
        )
   )
 )`;
+
+/** Candidate IDs and their authorization are evaluated in the same DB snapshot. */
+async function queryIssueCandidates(
+  db: Queryable, userId: string, promotionId: string,
+  selection: { page: number } | { observationId: string },
+) {
+  assertUuid(promotionId);
+  const target = "observationId" in selection;
+  const result = await db.query<{
+    observationId: string | null; storeCode: string | null; chainCode: string | null; name: string | null;
+    observedDate: string | null; reasonCode: string | null; reasonText: string | null;
+  }>(`
+    WITH visible AS (
+      SELECT promotion.id
+        FROM promotions promotion
+        LEFT JOIN promotion_revisions revision ON revision.id = promotion.accepted_revision_id
+         AND revision.promotion_id = promotion.id AND revision.workspace_id = promotion.workspace_id
+       WHERE promotion.id = $2 AND ${authorizedPromotion}
+    ), candidates AS (
+    SELECT winner.id AS "observationId", store.store_code AS "storeCode",
+           store.chain_code AS "chainCode", store.name,
+           winner.observed_date::text AS "observedDate",
+           winner.reason_code AS "reasonCode", winner.reason_text AS "reasonText"
+      FROM promotions promotion
+      JOIN promotion_revisions revision ON revision.id = promotion.accepted_revision_id
+       AND revision.promotion_id = promotion.id AND revision.workspace_id = promotion.workspace_id
+       AND revision.revision_operation <> 'CANCEL'
+      JOIN promotion_revision_stores store ON store.workspace_id = promotion.workspace_id
+       AND store.promotion_id = promotion.id AND store.promotion_revision_id = revision.id
+       ${target ? `AND EXISTS (SELECT 1 FROM status_observations target
+         WHERE target.id = $4 AND target.workspace_id = promotion.workspace_id
+           AND target.promotion_id = promotion.id AND target.revision_id = revision.id
+           AND target.store_id = store.store_id)` : ""}
+      JOIN LATERAL (
+        WITH eligible AS (
+          SELECT observation.* FROM status_observations observation
+           WHERE observation.workspace_id = promotion.workspace_id
+             AND observation.promotion_id = promotion.id AND observation.revision_id = revision.id
+             AND observation.store_id = store.store_id
+             AND observation.observed_date BETWEEN revision.start_date AND revision.end_date
+             AND observation.observed_date <= (CURRENT_TIMESTAMP AT TIME ZONE $3)::date
+             AND NOT EXISTS (SELECT 1 FROM status_observations successor WHERE successor.correction_of = observation.id)
+        ), latest_day AS (SELECT max(observed_date) AS day FROM eligible),
+        candidates AS (
+          SELECT observation.* FROM eligible observation CROSS JOIN latest_day
+           WHERE observation.observed_date = latest_day.day
+             AND (observation.time_precision = 'DATE'
+               OR EXISTS (SELECT 1 FROM eligible d WHERE d.observed_date = latest_day.day AND d.time_precision = 'DATE')
+               OR observation.observed_at = (SELECT max(t.observed_at) FROM eligible t
+                 WHERE t.observed_date = latest_day.day AND t.time_precision = 'TIMESTAMP'))
+        )
+        SELECT candidate.* FROM candidates candidate
+         WHERE candidate.status = 'ISSUE' AND candidate.revision_known
+           AND (SELECT count(*) FROM candidates) = 1
+      ) winner ON true
+     WHERE promotion.id = $2 AND ${authorizedPromotion}
+       ${target ? "AND winner.id = $4" : ""}
+       AND NOT EXISTS (
+         SELECT 1 FROM issues existing
+          WHERE existing.observation_id = winner.id
+            AND existing.workspace_id = promotion.workspace_id
+            AND existing.promotion_id = promotion.id
+       )
+     ORDER BY store.chain_code, store.store_code, store.store_id
+     ${target ? "LIMIT 1" : "LIMIT 201 OFFSET $4"}
+    )
+    SELECT NULL::uuid AS "observationId", NULL::text AS "storeCode", NULL::text AS "chainCode",
+           NULL::text AS name, NULL::text AS "observedDate", NULL::text AS "reasonCode", NULL::text AS "reasonText"
+      FROM visible
+    UNION ALL SELECT * FROM candidates
+    ORDER BY "chainCode", "storeCode", "observationId"`, [
+    userId, promotionId, BUSINESS_TIME_ZONE,
+    target ? selection.observationId : (selection.page - 1) * 200,
+  ]);
+  if (!result.rows.some((row) => row.observationId === null)) throw new IssueNotFound();
+  const candidates = result.rows.filter((row): row is {
+    observationId: string; storeCode: string; chainCode: string; name: string;
+    observedDate: string; reasonCode: string | null; reasonText: string | null;
+  } => row.observationId !== null);
+  return candidates;
+}
+
+export async function listIssueCandidates(db: Queryable, userId: string, promotionId: string, page = 1) {
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger((page - 1) * 200)) {
+    throw new IssueInputError("Neplatná stránka kandidátů.");
+  }
+  const candidates = await queryIssueCandidates(db, userId, promotionId, { page });
+  return { candidates: candidates.slice(0, 200), page, hasMore: candidates.length > 200 };
+}
+
+/** Restrict the store, never the competing observations used for attribution. */
+export async function isCurrentIssueCandidate(
+  db: Queryable, userId: string, promotionId: string, observationId: string,
+) {
+  assertUuid(observationId);
+  return (await queryIssueCandidates(db, userId, promotionId, { observationId })).length === 1;
+}
 
 async function lockActorScope(
   db: Queryable, userId: string, actorKind: "CLIENT" | "AGENCY", workspaceId: string, revisionId: string,
@@ -318,8 +416,11 @@ export async function createIssue(db: Database, userId: string, promotionId: str
   assertUuid(promotionId);
   const parsed = createIssueInput.safeParse(input);
   if (!parsed.success) throw new IssueInputError("Je nutné uvést UUID existujícího pozorování.");
-  return transaction(db, async (client) => {
-    const observation = await lockAuthorizedObservation(client, userId, parsed.data.observationId);
+  return transaction(db, (client) => createIssueInTransaction(client, userId, promotionId, parsed.data.observationId));
+}
+
+async function createIssueInTransaction(client: TransactionClient, userId: string, promotionId: string, observationId: string) {
+    const observation = await lockAuthorizedObservation(client, userId, observationId);
     if (observation.promotionId !== promotionId) throw new IssueNotFound();
     const duplicate = await client.query("SELECT 1 FROM issues WHERE observation_id = $1", [observation.observationId]);
     if (duplicate.rows.length) throw new IssueConflict("Pro toto pozorování již problém existuje.");
@@ -335,6 +436,26 @@ export async function createIssue(db: Database, userId: string, promotionId: str
     await insertEvent(client, { ...issue.rows[0], actorKind: observation.actorKind }, 1,
       "CREATED", userId, observation.actorKind, "CLIENT", {});
     return projectIssue({ ...issue.rows[0], actorKind: observation.actorKind });
+}
+
+// The HTTP creation flow only accepts current candidates. The workspace lock
+// serializes against status import commits; the promotion lock serializes
+// against acceptance. Re-evaluate after both locks, in a fresh statement.
+export async function createCurrentIssue(db: Database, userId: string, promotionId: string, input: unknown) {
+  assertUuid(promotionId);
+  const parsed = createIssueInput.safeParse(input);
+  if (!parsed.success) throw new IssueInputError("Je nutné uvést UUID existujícího pozorování.");
+  return transaction(db, async (client) => {
+    if (!await isCurrentIssueCandidate(client, userId, promotionId, parsed.data.observationId)) throw new IssueNotFound();
+    const promotion = await client.query<{ workspaceId: string }>(
+      `SELECT workspace_id AS "workspaceId" FROM promotions WHERE id = $1`, [promotionId]);
+    if (!promotion.rows[0]) throw new IssueNotFound();
+    await client.query("SELECT id FROM client_workspaces WHERE id = $1 FOR UPDATE", [promotion.rows[0].workspaceId]);
+    await client.query("SELECT id FROM promotions WHERE id = $1 AND workspace_id = $2 FOR UPDATE", [promotionId, promotion.rows[0].workspaceId]);
+    if (!await isCurrentIssueCandidate(client, userId, promotionId, parsed.data.observationId)) {
+      throw new IssueConflict("Pozorování již není jednoznačně aktuální.");
+    }
+    return createIssueInTransaction(client, userId, promotionId, parsed.data.observationId);
   });
 }
 
@@ -369,16 +490,22 @@ async function insertEvent(
 export async function listIssues(db: Queryable, userId: string, promotionId: string, page = 1) {
   assertUuid(promotionId);
   if (!Number.isInteger(page) || page < 1 || page > 1000) throw new IssueInputError("Neplatná stránka.");
-  const result = await db.query<IssueAccess>(`
-    SELECT ${recordColumns("issue")}, ${issueActorKind} AS "actorKind"
+  const result = await db.query<IssueAccess & { storeCode: string; chainCode: string; storeName: string }>(`
+    SELECT ${recordColumns("issue")}, ${issueActorKind} AS "actorKind",
+           store.store_code AS "storeCode", store.chain_code AS "chainCode", store.name AS "storeName"
       FROM issues issue
       JOIN promotions promotion ON promotion.id = issue.promotion_id AND promotion.workspace_id = issue.workspace_id
       JOIN promotion_revisions revision ON revision.id = issue.revision_id
        AND revision.promotion_id = issue.promotion_id AND revision.workspace_id = issue.workspace_id
+      JOIN promotion_revision_stores store ON store.workspace_id = issue.workspace_id
+       AND store.promotion_id = issue.promotion_id AND store.promotion_revision_id = issue.revision_id
+       AND store.store_id = issue.store_id
      WHERE issue.promotion_id = $2 AND ${authorizedPromotion}
      ORDER BY issue.created_at DESC, issue.id LIMIT 51 OFFSET $3`,
   [userId, promotionId, (page - 1) * 50]);
-  return { issues: result.rows.slice(0, 50).map(projectIssue), page, hasMore: result.rows.length > 50 };
+  return { issues: result.rows.slice(0, 50).map((row) => ({
+    ...projectIssue(row), storeCode: row.storeCode, chainCode: row.chainCode, storeName: row.storeName,
+  })), page, hasMore: result.rows.length > 50 };
 }
 
 export async function getIssueTimeline(db: Queryable, userId: string, issueId: string) {

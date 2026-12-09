@@ -1,11 +1,46 @@
 import { describe, expect, it } from "vitest";
 import type { Database, TransactionClient } from "@/lib/db-types";
 import { issueHttpError } from "@/lib/issue-http";
-import { createIssue, IssueConflict } from "@/lib/issue-service";
+import { createCurrentIssue, createIssue, IssueConflict } from "@/lib/issue-service";
 
 // Model the row lock, not PostgreSQL itself: both requests must reach the lock
 // before the first insert is allowed to proceed.
 describe("issue creation serialization model", () => {
+  it("rechecks current candidates after acquiring workspace and promotion locks", async () => {
+    const observationId = "40000000-0000-4000-8000-000000000001";
+    const promotionId = "40000000-0000-4000-8000-000000000002";
+    const queries: string[] = [];
+    let reads = 0;
+    const marker = { observationId: null };
+    const client: TransactionClient = {
+      query: async <Row>(sql: string) => {
+        queries.push(sql);
+        let rows: unknown[] = [];
+        if (sql.includes("WITH visible AS")) {
+          expect(sql).toContain("target.id = $4");
+          expect(sql).toContain("AND winner.id = $4");
+          expect(sql).toContain("existing.observation_id = winner.id");
+          expect(sql).toContain("existing.workspace_id = promotion.workspace_id");
+          expect(sql).toContain("existing.promotion_id = promotion.id");
+          expect(sql).not.toContain("OFFSET");
+          reads++;
+          rows = reads === 1 ? [marker, { observationId }] : [marker];
+        } else if (sql.includes('SELECT workspace_id AS "workspaceId"')) {
+          rows = [{ workspaceId: "workspace" }];
+        }
+        return { rows: rows as Row[] };
+      },
+      release: () => undefined,
+    };
+    const db: Database = { query: client.query, connect: async () => client };
+    await expect(createCurrentIssue(db, "actor", promotionId, { observationId })).rejects.toBeInstanceOf(IssueConflict);
+    expect(reads).toBe(2);
+    expect(queries.findIndex((sql) => sql.includes("client_workspaces WHERE"))).toBeLessThan(
+      queries.findIndex((sql) => sql.includes("promotions WHERE id = $1 AND workspace_id")));
+    expect(queries.some((sql) => sql.includes("INSERT INTO issues"))).toBe(false);
+    expect(queries).toContain("ROLLBACK");
+  });
+
   it("serializes two creators and maps the loser to HTTP 409", async () => {
     const observationId = "40000000-0000-4000-8000-000000000001";
     const promotionId = "40000000-0000-4000-8000-000000000002";

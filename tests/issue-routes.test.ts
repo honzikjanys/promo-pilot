@@ -8,9 +8,10 @@ vi.mock("@/lib/db", () => ({ database: {} }));
 vi.mock("@/lib/issue-service", async (original) => ({
   ...await original<typeof import("@/lib/issue-service")>(),
   getReasonCatalog: vi.fn(),
-  createIssue: vi.fn(),
+  createCurrentIssue: vi.fn(),
   commandIssue: vi.fn(),
   getIssueTimeline: vi.fn(),
+  listIssueCandidates: vi.fn(),
 }));
 import * as service from "@/lib/issue-service";
 import * as catalogRoute from "@/app/api/v1/reason-catalog/route";
@@ -27,6 +28,26 @@ beforeEach(() => {
 });
 
 describe("issue HTTP routes", () => {
+  it("paginates authorized candidates through a private no-store GET", async () => {
+    auth.userId = "client-user";
+    vi.mocked(service.listIssueCandidates).mockResolvedValue({ candidates: [], page: 2, hasMore: true });
+    const response = await promotionIssuesRoute.GET(new Request(
+      `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=2`,
+    ), { params: Promise.resolve({ promotionId }) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ candidates: [], page: 2, hasMore: true });
+    expect(service.listIssueCandidates).toHaveBeenCalledWith({}, "client-user", promotionId, 2);
+    const invalid = await promotionIssuesRoute.GET(new Request(
+      `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=0`,
+    ), { params: Promise.resolve({ promotionId }) });
+    expect(invalid.status).toBe(400);
+    vi.mocked(service.listIssueCandidates).mockRejectedValue(new service.IssueNotFound());
+    const denied = await promotionIssuesRoute.GET(new Request(
+      `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=2`,
+    ), { params: Promise.resolve({ promotionId }) });
+    expect(denied.status).toBe(404);
+  });
   it("requires authentication and marks catalog reads private", async () => {
     expect((await catalogRoute.GET()).status).toBe(401);
     auth.userId = "client-user";
@@ -46,9 +67,9 @@ describe("issue HTTP routes", () => {
       body: "{",
     }), { params: Promise.resolve({ promotionId }) });
     expect(invalidJson.status).toBe(400);
-    expect(service.createIssue).not.toHaveBeenCalled();
+    expect(service.createCurrentIssue).not.toHaveBeenCalled();
 
-    vi.mocked(service.createIssue).mockResolvedValue({
+    vi.mocked(service.createCurrentIssue).mockResolvedValue({
       issueId, status: "OPEN", version: 1,
     } as Awaited<ReturnType<typeof service.createIssue>>);
     const response = await promotionIssuesRoute.POST(new Request(url, {
@@ -57,7 +78,7 @@ describe("issue HTTP routes", () => {
     }), { params: Promise.resolve({ promotionId }) });
     expect(response.status).toBe(201);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(service.createIssue).toHaveBeenCalledWith({}, "client-user", promotionId, { observationId: issueId });
+    expect(service.createCurrentIssue).toHaveBeenCalledWith({}, "client-user", promotionId, { observationId: issueId });
   });
 
   it("passes explicit expectedVersion to the service and maps stale writes privately", async () => {
@@ -78,7 +99,7 @@ describe("issue HTTP routes", () => {
 
   it("maps duplicate issue creation to a stable private HTTP 409", async () => {
     auth.userId = "client-user";
-    vi.mocked(service.createIssue).mockRejectedValue(new service.IssueConflict("internal duplicate detail"));
+    vi.mocked(service.createCurrentIssue).mockRejectedValue(new service.IssueConflict("internal duplicate detail"));
     const response = await promotionIssuesRoute.POST(new Request(
       `http://localhost/api/v1/promotions/${promotionId}/issues`, {
         method: "POST", headers: { "content-type": "application/json" },

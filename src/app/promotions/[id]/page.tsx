@@ -14,6 +14,8 @@ import { CancellationCommand } from "@/app/promotions/[id]/cancellation-command"
 import { getRealizationSummary } from "@/lib/realization-service";
 import { RealizationSummary } from "@/app/promotions/[id]/realization-summary";
 import { Attachments } from "@/app/promotions/[id]/attachments";
+import { listIssueCandidates, listIssues } from "@/lib/issue-service";
+import { IssuePanel, type IssueInitialData } from "@/app/promotions/[id]/issue-panel";
 
 export default async function PromotionDetailPage({
   params,
@@ -31,6 +33,22 @@ export default async function PromotionDetailPage({
   const realization = await getRealizationSummary(database, session.user.id, id);
   if (!realization) notFound();
   const canEdit = promotion.workspaceRole === "requester" || promotion.workspaceRole === "client_admin";
+  let issueData: IssueInitialData | null = null;
+  const [candidateResult, issueResult] = await Promise.allSettled([
+    listIssueCandidates(database, session.user.id, id),
+    listIssues(database, session.user.id, id),
+  ]);
+  if (issueResult.status === "fulfilled") {
+    const issues = issueResult.value;
+    issueData = {
+      candidates: candidateResult.status === "fulfilled" ? candidateResult.value.candidates : null,
+      candidatePage: candidateResult.status === "fulfilled" ? candidateResult.value.page : 1,
+      candidatesHasMore: candidateResult.status === "fulfilled" && candidateResult.value.hasMore,
+      issues: issues.issues.map(({ issueId, observationId, status, version, observedDate, storeCode, chainCode, storeName }) =>
+        ({ issueId, observationId, status, version, observedDate, storeCode, chainCode, storeName })),
+      hasMore: issues.hasMore,
+    };
+  }
   const [approval, approvalPolicy] = await Promise.all([
     getPromotionApprovalOverview(database, session.user.id, id),
     getApprovalPolicyContext(database, session.user.id, promotion.workspaceId,
@@ -207,6 +225,7 @@ export default async function PromotionDetailPage({
           {promotion.acceptedChangeReason && <p>Důvod účinného požadavku: {promotion.acceptedChangeReason}</p>}
         </section>
         <RealizationSummary summary={realization} />
+        <IssuePanel promotionId={id} canWrite={canEdit} initialData={issueData} />
         <Attachments
           key={promotion.revisionId}
           promotionId={promotion.id}
