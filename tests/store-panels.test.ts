@@ -115,6 +115,7 @@ describe("tenant-scoped immutable store panels", () => {
       "018_restrict_scoped_chain_deletion.sql",
       "019_reason_catalog_and_issues.sql",
       "020_issue_comments.sql",
+      "021_promotion_store_comments.sql",
     ]);
     await expect(engine.query("SELECT id FROM store_panels")).resolves.toBeDefined();
   });

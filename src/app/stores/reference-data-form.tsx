@@ -1,5 +1,7 @@
 "use client";
 
+import { CommentDisclosure } from "@/app/comments/record-comments";
+
 import { useRef, useState, type FormEvent } from "react";
 import { StorePanelManager } from "@/app/stores/store-panel-manager";
 import { requestJson } from "@/lib/reference-data-response";
@@ -256,6 +258,7 @@ export function ReferenceDataForm({ workspaces, initialWorkspaceId, initialChain
                       <span className={`status ${store.isActive ? "status-active" : "status-inactive"}`}>{store.isActive ? "Aktivní" : "Neaktivní"}</span>
                       <span className={`status ${store.isServiceable ? "status-serviceable" : "status-unserviceable"}`}>{store.isServiceable ? "Servisovatelná" : "Neservisovatelná"}</span>
                     </div>
+                    <CommentDisclosure target="stores" targetId={store.id} label={`Komentáře: ${store.name}`} />
                   </li>
                 ))}
               </ul>

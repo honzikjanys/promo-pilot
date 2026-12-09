@@ -16,6 +16,7 @@ import { RealizationSummary } from "@/app/promotions/[id]/realization-summary";
 import { Attachments } from "@/app/promotions/[id]/attachments";
 import { listIssueCandidates, listIssues } from "@/lib/issue-service";
 import { IssuePanel, type IssueInitialData } from "@/app/promotions/[id]/issue-panel";
+import { RecordComments } from "@/app/comments/record-comments";
 
 export default async function PromotionDetailPage({
   params,
@@ -226,6 +227,7 @@ export default async function PromotionDetailPage({
         </section>
         <RealizationSummary summary={realization} />
         <IssuePanel promotionId={id} canWrite={canEdit} initialData={issueData} />
+        <RecordComments target="promotions" targetId={id} />
         <Attachments
           key={promotion.revisionId}
           promotionId={promotion.id}

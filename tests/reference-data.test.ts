@@ -114,6 +114,7 @@ describe("tenant-scoped reference data", () => {
       "018_restrict_scoped_chain_deletion.sql",
       "019_reason_catalog_and_issues.sql",
       "020_issue_comments.sql",
+      "021_promotion_store_comments.sql",
     ]);
     expect(await readFile(new URL("../migrations/001_stage1.sql", import.meta.url), "utf8")).toBe(stageOne);
     await expect(engine.query("SELECT id, workspace_id FROM stores")).resolves.toBeDefined();

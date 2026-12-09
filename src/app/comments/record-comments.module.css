@@ -1,0 +1,11 @@
+.thread { min-width: 0; width: 100%; box-sizing: border-box; padding: 1rem; border: 1px solid #cbd5e1; border-radius: .5rem; background: white; overflow-wrap: anywhere; }
+.thread h2 { margin-top: 0; }
+.list { list-style: none; padding: 0; }
+.list li { border-top: 1px solid #cbd5e1; padding-block: .75rem; min-width: 0; }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.form { display: grid; gap: .75rem; margin-top: 1rem; }
+.form textarea, .form select { width: 100%; max-width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+.disclosure { min-width: 0; width: 100%; grid-column: 1 / -1; overflow-wrap: anywhere; }
+.disclosure > button { max-width: 100%; white-space: normal; text-align: left; }
+.thread :is(button, textarea, select):focus-visible, .disclosure button:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
