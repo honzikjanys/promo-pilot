@@ -24,6 +24,7 @@ export const migrationNames = [
   "017_membership_chain_scopes.sql",
   "018_restrict_scoped_chain_deletion.sql",
   "019_reason_catalog_and_issues.sql",
+  "020_issue_comments.sql",
 ];
 
 export async function applyMigrations(

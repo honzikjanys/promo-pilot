@@ -32,7 +32,7 @@ beforeEach(async () => {
   };
   db = { ...queryable, connect: async () => ({ query: queryable.query, release: () => undefined }) };
   const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
-  await applyMigrations(db, migrations, migrationNames);
+  await applyMigrations(db, migrations, migrationNames.filter((name) => name < "020"));
   await applyMigrations(db, migrations, ["019_reason_catalog_and_issues.sql"]);
 
   const users = await engine.query<{ id: string }>(
@@ -116,13 +116,89 @@ beforeEach(async () => {
 
 afterEach(async () => { await engine.close(); });
 
+it("upgrades existing issue events from 019 without changing data or immutability", async () => {
+  const issue = await createIssue(db, requester, promotion.id, { observationId });
+  await commandIssue(db, requester, issue.issueId, 1, { type: "action_taken", text: "Původní auditní událost." });
+  const before = await getIssueTimeline(db, requester, issue.issueId);
+  const directory = fileURLToPath(new URL("../migrations", import.meta.url));
+  await applyMigrations(db, directory, ["020_issue_comments.sql"]);
+  await applyMigrations(db, directory, ["020_issue_comments.sql"]);
+  expect(await getIssueTimeline(db, requester, issue.issueId)).toEqual(before);
+  await commandIssue(db, requester, issue.issueId, 2, { type: "comment", text: "Nový komentář." });
+  expect((await getIssueTimeline(db, requester, issue.issueId)).events.map((event) => event.eventType))
+    .toEqual(["CREATED", "ACTION_TAKEN", "COMMENT_ADDED"]);
+  await expect(engine.query("DELETE FROM issue_events WHERE issue_id=$1", [issue.issueId])).rejects.toThrow("append-only");
+  await expect(engine.query("UPDATE issue_events SET payload='{}' WHERE issue_id=$1", [issue.issueId])).rejects.toThrow("append-only");
+});
+
 describe("versioned reasons and issue lifecycle", () => {
+  beforeEach(async () => {
+    await applyMigrations(db, fileURLToPath(new URL("../migrations", import.meta.url)), ["020_issue_comments.sql"]);
+  });
+  it("enforces comment visibility, role, scope, version and immutable audit", async () => {
+    const issue = await createIssue(db, requester, promotion.id, { observationId });
+    for (const command of [
+      { type: "comment", text: "123456789" },
+      { type: "comment", text: " ".repeat(20) },
+      { type: "comment", text: "x".repeat(2001) },
+      { type: "comment", text: "Dostatečný text.", extra: true },
+      { type: "comment", text: "Dostatečný text.", visibility: "OTHER" },
+    ]) await expect(commandIssue(db, requester, issue.issueId, 1, command)).rejects.toBeInstanceOf(IssueInputError);
+    for (const actor of [scopedReader, approver]) {
+      await expect(commandIssue(db, actor, issue.issueId, 1, { type: "comment", text: "Dostatečný text." }))
+        .rejects.toBeInstanceOf(IssueForbidden);
+    }
+    for (const actor of [deniedRequester, foreignReader, agencyAdmin, unassignedCoordinator]) {
+      await expect(commandIssue(db, actor, issue.issueId, 1, { type: "comment", text: "Dostatečný text." }))
+        .rejects.toBeInstanceOf(IssueNotFound);
+    }
+    await expect(commandIssue(db, requester, issue.issueId, 1, {
+      type: "comment", text: "Klient nesmí interní.", visibility: "AGENCY_INTERNAL",
+    })).rejects.toBeInstanceOf(IssueForbidden);
+    await commandIssue(db, coordinator, issue.issueId, 1, {
+      type: "comment", text: "  interní tajný komentář  ", visibility: "AGENCY_INTERNAL",
+    });
+    const internal = (await getIssueTimeline(db, coordinator, issue.issueId)).events[1];
+    expect(internal).toMatchObject({ eventType: "COMMENT_ADDED", actorId: coordinator, actorKind: "AGENCY",
+      visibility: "AGENCY_INTERNAL", payload: { text: "interní tajný komentář" }, version: 2 });
+    expect(internal.occurredAt).toBeInstanceOf(Date);
+    const before = await getIssueTimeline(db, requester, issue.issueId);
+    expect(before.issue.version).toBe(1);
+    expect(before.events.map((event) => event.version)).toEqual([1]);
+    expect(JSON.stringify(before)).not.toContain(internal.id);
+    expect(JSON.stringify(before)).not.toContain("interní tajný komentář");
+    await commandIssue(db, requester, issue.issueId, 1, { type: "comment", text: "  veřejný komentář klienta  " });
+    await commandIssue(db, clientAdmin, issue.issueId, 2, { type: "comment", text: "1234567890" });
+    await commandIssue(db, coordinator, issue.issueId, 4, {
+      type: "comment", text: "x".repeat(2000), visibility: "CLIENT",
+    });
+    await expect(commandIssue(db, requester, issue.issueId, 2, { type: "comment", text: "Zastaralý komentář." }))
+      .rejects.toBeInstanceOf(IssueConflict);
+    await expect(commandIssue(db, coordinator, issue.issueId, 4, { type: "comment", text: "Zastaralý komentář." }))
+      .rejects.toBeInstanceOf(IssueConflict);
+    const client = await getIssueTimeline(db, scopedReader, issue.issueId);
+    const agency = await getIssueTimeline(db, coordinator, issue.issueId);
+    expect(client.issue.version).toBe(4);
+    expect(client.events.map((event) => event.version)).toEqual([1, 2, 3, 4]);
+    expect(client.events[1]).toMatchObject({ eventType: "COMMENT_ADDED", actorId: requester,
+      actorKind: "CLIENT", visibility: "CLIENT", payload: { text: "veřejný komentář klienta" } });
+    expect(agency.events.map((event) => event.version)).toEqual([1, 2, 3, 4, 5]);
+    expect(agency.events[2].id).toBe(client.events[1].id);
+    expect(JSON.stringify(client)).not.toContain(internal.id);
+    await expect(engine.query("UPDATE issue_events SET visibility='CLIENT' WHERE id=$1", [internal.id])).rejects.toThrow("append-only");
+    await expect(engine.query("UPDATE issue_events SET payload='{}' WHERE id=$1", [internal.id])).rejects.toThrow("append-only");
+    await expect(engine.query("DELETE FROM issue_events WHERE id=$1", [internal.id])).rejects.toThrow("append-only");
+    await engine.query("DELETE FROM agency_workspace_assignments WHERE coordinator_user_id=$1", [coordinator]);
+    await expect(commandIssue(db, coordinator, issue.issueId, 5, { type: "comment", text: "Přístup byl odebrán." }))
+      .rejects.toBeInstanceOf(IssueNotFound);
+  });
   it("lists only exactly assigned agency workspaces, denies other roles and rechecks assignment", async () => {
     const issue = await createIssue(db, requester, promotion.id, { observationId });
     expect(await listAgencyIssues(db, coordinator)).toMatchObject({
       page: 1, hasMore: false, issues: [{ issueId: issue.issueId, workspaceName: "Issue test workspace",
         promotionCode: "ISS-1", promotionTitle: "Issue promotion", storeCode: "001", status: "OPEN", version: 1 }],
     });
+
     expect((await listAgencyIssues(db, unassignedCoordinator)).issues).toEqual([]);
     await expect(listAgencyIssues(db, agencyAdmin)).rejects.toBeInstanceOf(IssueForbidden);
     await expect(listAgencyIssues(db, requester)).rejects.toBeInstanceOf(IssueForbidden);

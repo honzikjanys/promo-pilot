@@ -15,7 +15,7 @@ const statuses: Record<string, string> = { OPEN: "Otevřeno", IN_PROGRESS: "V ř
 const transitions: Record<string, string> = { OPEN: "IN_PROGRESS", IN_PROGRESS: "RESOLVED", RESOLVED: "VERIFIED" };
 const events: Record<string, string> = { CREATED: "Vytvoření", STATUS_CHANGED: "Změna stavu",
   ASSIGNED: "Změna přiřazení", DUE_DATE_CHANGED: "Změna termínu", ACTION_TAKEN: "Provedený zásah",
-  PROPOSED_SOLUTION: "Navržené řešení", CAUSE_CONFIRMED: "Potvrzená příčina" };
+  PROPOSED_SOLUTION: "Navržené řešení", CAUSE_CONFIRMED: "Potvrzená příčina", COMMENT_ADDED: "Komentář" };
 const timestamp = (value: string) => new Date(value).toLocaleString("cs-CZ", { timeZone: "Europe/Prague" });
 
 function localDateTime(value: string | null) {
@@ -58,10 +58,13 @@ function isAmbiguousLocalTime(date: Date, value: string) {
   return false;
 }
 
+class RequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 export async function agencyIssueRequest(url: string, options?: RequestInit) {
   const response = await fetch(url, { ...options, cache: "no-store" });
   if (!response.ok) {
-    if (response.status === 409) throw new Error("Problém se změnil nebo příkaz není povolen. Načtěte aktuální detail.");
+    if (response.status === 409) throw new RequestError("Problém se změnil nebo příkaz není povolen. Načtěte aktuální detail.", 409);
     const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
     throw new Error(body?.error?.message ?? "Požadavek se nepodařilo dokončit.");
   }
@@ -113,7 +116,16 @@ export function AgencyIssues({ initial, userId }: { initial: List | null; userId
   async function save(command: Command) {
     if (!detail) return;
     await run(async () => {
-      await sendAgencyCommand(detail.issue.issueId, detail.issue.version, command);
+      try {
+        await sendAgencyCommand(detail.issue.issueId, detail.issue.version, command);
+      } catch (reason) {
+        if (reason instanceof RequestError && reason.status === 409) {
+          setDetail(null);
+          await Promise.all([loadList(list?.page ?? 1), loadDetail(detail.issue.issueId)]);
+          throw new Error("Problém se změnil nebo příkaz není povolen. Aktuální detail byl načten; zkontrolujte údaje a zkuste to znovu.");
+        }
+        throw reason;
+      }
       setDetail(null);
       setText(""); setDue("");
       setSuccess("Změna byla uložena. Načítá se aktuální stav.");
@@ -159,7 +171,7 @@ export function AgencyIssues({ initial, userId }: { initial: List | null; userId
       <h3>Historie</h3>
       <ol>{detail.events.map((event) => <li key={event.id}>
         <strong>{events[event.eventType] ?? event.eventType}</strong> · {event.actorKind === "AGENCY" ? "Agentura" : "Klient"} · {timestamp(event.occurredAt)} (Praha) · {event.visibility === "AGENCY_INTERNAL" ? "Interní agentura" : "Veřejné"}
-        <p>{eventDescription(event)}</p>
+        <p style={{ whiteSpace: "pre-wrap" }}>{eventDescription(event)}</p>
       </li>)}</ol>
       <div className={styles.controls}>
         {transitions[detail.issue.status] && <button type="button" disabled={busy} onClick={() => save({ type: "transition", status: transitions[detail.issue.status] })}>
@@ -189,6 +201,7 @@ export function AgencyIssues({ initial, userId }: { initial: List | null; userId
         <label>Typ záznamu <select value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="action_taken">Provedený zásah</option><option value="proposed_solution">Navržené řešení</option>
           <option value="cause_confirmation">Explicitní potvrzení příčiny</option>
+          <option value="comment">Komentář</option>
         </select></label>
         <label>Viditelnost <select value={visibility} onChange={(e) => setVisibility(e.target.value)}>
           <option value="CLIENT">Veřejné pro klienta</option><option value="AGENCY_INTERNAL">Pouze interně agentura</option>

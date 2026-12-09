@@ -26,14 +26,18 @@ const eventLabels: Record<string, string> = {
   CREATED: "Vytvoření", STATUS_CHANGED: "Změna stavu", ASSIGNED: "Přiřazení",
   DUE_DATE_CHANGED: "Změna termínu", ACTION_TAKEN: "Provedený zásah",
   PROPOSED_SOLUTION: "Návrh řešení", CAUSE_CONFIRMED: "Potvrzená příčina",
+  COMMENT_ADDED: "Komentář",
 };
 const dateLabel = (date: string) => new Intl.DateTimeFormat("cs-CZ").format(new Date(`${date}T12:00:00`));
 
+class RequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, cache: "no-store" });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? "Požadavek se nezdařil. Zkuste to znovu.");
+    throw new RequestError(body?.error?.message ?? "Požadavek se nezdařil. Zkuste to znovu.", response.status);
   }
   return response.json() as Promise<T>;
 }
@@ -99,11 +103,11 @@ export function IssuePanel({ promotionId, canWrite, initialData }: {
     finally { setBusy(false); }
   }
   function showDetail(id: string) {
-    setText(""); setDetailId(id); setDetail(null); setObservationId(null); setReasons(null);
+    setText(""); setCommand("action_taken"); setDetailId(id); setDetail(null); setObservationId(null); setReasons(null);
     void run(() => loadDetail(id));
   }
   function showReasons(id: string) {
-    setText(""); setDetailId(null); setDetail(null); setObservationId(id); setReasons(null);
+    setText(""); setCommand("action_taken"); setDetailId(null); setDetail(null); setObservationId(id); setReasons(null);
     void run(() => loadReasons(id));
   }
   async function create(observationId: string) {
@@ -126,7 +130,17 @@ export function IssuePanel({ promotionId, canWrite, initialData }: {
   }
   async function saveCommand() {
     if (!detail) return;
-    await issueWrites.command(detail.issue.issueId, detail.issue.version, command, text);
+    try {
+      await issueWrites.command(detail.issue.issueId, detail.issue.version, command, text);
+    } catch (reason) {
+      if (reason instanceof RequestError && reason.status === 409) {
+        setDetail(null);
+        await loadDetail(detail.issue.issueId);
+        await loadList(list?.page ?? 1);
+        throw new Error("Problém se změnil. Aktuální detail byl načten; zkontrolujte text a zkuste uložení znovu.");
+      }
+      throw reason;
+    }
     setText("");
     setMessage("Záznam byl uložen. Načítají se aktuální údaje.");
     await loadDetail(detail.issue.issueId);
@@ -185,7 +199,9 @@ export function IssuePanel({ promotionId, canWrite, initialData }: {
       <h4>Časová osa</h4>
       {detail.events.length ? <ol>{detail.events.map((event) => <li key={event.id}>
         {new Intl.DateTimeFormat("cs-CZ", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Prague" }).format(new Date(event.occurredAt))} · {eventLabels[event.eventType] ?? event.eventType}
-        {Object.keys(event.payload).length > 0 && <pre>{JSON.stringify(event.payload, null, 2)}</pre>}
+        {event.eventType === "COMMENT_ADDED" && typeof event.payload.text === "string"
+          ? <p style={{ whiteSpace: "pre-wrap" }}>{event.payload.text}</p>
+          : Object.keys(event.payload).length > 0 && <pre>{JSON.stringify(event.payload, null, 2)}</pre>}
       </li>)}</ol> : <p>Žádné dostupné události.</p>}
     </div>}
     {observationId && reasons && <div className={styles.detail}>
@@ -211,6 +227,7 @@ export function IssuePanel({ promotionId, canWrite, initialData }: {
         <label htmlFor="issue-command">Typ záznamu</label>{" "}
         <select id="issue-command" value={command} disabled={busy} onChange={(event) => setCommand(event.target.value)}>
           <option value="action_taken">Provedený zásah</option><option value="proposed_solution">Návrh řešení</option>
+          <option value="comment">Komentář</option>
         </select>
         <label className={styles.choice} htmlFor="issue-text">Text (10–2000 znaků)</label>
         <textarea id="issue-text" value={text} minLength={10} maxLength={2000} disabled={busy} onChange={(event) => setText(event.target.value)} />

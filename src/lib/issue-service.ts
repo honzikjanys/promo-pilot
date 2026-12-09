@@ -20,6 +20,7 @@ const commandInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("action_taken"), text: z.string().trim().min(10).max(2000), visibility: z.enum(["CLIENT", "AGENCY_INTERNAL"]).default("CLIENT") }).strict(),
   z.object({ type: z.literal("proposed_solution"), text: z.string().trim().min(10).max(2000), visibility: z.enum(["CLIENT", "AGENCY_INTERNAL"]).default("CLIENT") }).strict(),
   z.object({ type: z.literal("cause_confirmation"), text: z.string().trim().min(10).max(2000), visibility: z.enum(["CLIENT", "AGENCY_INTERNAL"]).default("CLIENT") }).strict(),
+  z.object({ type: z.literal("comment"), text: z.string().trim().min(10).max(2000), visibility: z.enum(["CLIENT", "AGENCY_INTERNAL"]).default("CLIENT") }).strict(),
 ]);
 
 type IssueStatus = "OPEN" | "IN_PROGRESS" | "RESOLVED" | "VERIFIED";
@@ -680,7 +681,7 @@ export async function commandIssue(
       eventType = "DUE_DATE_CHANGED";
       payload = { from: issue.dueAt, to: dueAt };
     } else {
-      eventType = command.type === "action_taken" ? "ACTION_TAKEN" :
+      eventType = command.type === "comment" ? "COMMENT_ADDED" : command.type === "action_taken" ? "ACTION_TAKEN" :
         command.type === "proposed_solution" ? "PROPOSED_SOLUTION" : "CAUSE_CONFIRMED";
       payload = { text: command.text };
       await client.query("UPDATE issues SET version = $2, client_version = client_version + $3 WHERE id = $1", [issueId, nextVersion, clientIncrement]);

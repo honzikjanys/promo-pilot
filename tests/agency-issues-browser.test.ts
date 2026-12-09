@@ -31,7 +31,7 @@ it.skipIf(!existsSync(chromium.executablePath()))("operates the agency detail an
   let assignedTo: string | null = null;
   let conflict = false;
   const commands: { expectedVersion: number; command: Record<string, unknown> }[] = [];
-  const timeline = [{ id: "event", eventType: "ACTION_TAKEN", actorKind: "AGENCY",
+  const timeline = [{ id: "event", eventType: "COMMENT_ADDED", actorKind: "AGENCY",
     occurredAt: "2026-01-01T10:00:00Z", visibility: "AGENCY_INTERNAL", payload: { text: "Interní historie." } }];
   const issue = () => ({ issueId: "issue", version, status, assignedTo });
   try {
@@ -52,6 +52,9 @@ it.skipIf(!existsSync(chromium.executablePath()))("operates the agency detail an
         version++;
         if (body.command.type === "transition") status = String(body.command.status);
         if (body.command.type === "assignment") assignedTo = body.command.assignedTo as string | null;
+        if (body.command.type === "comment") timeline.push({ id: `event-${version}`, eventType: "COMMENT_ADDED",
+          actorKind: "AGENCY", occurredAt: "2026-01-01T10:00:00Z",
+          visibility: String(body.command.visibility), payload: { text: String(body.command.text) } });
         return route.fulfill({ json: { issue: issue() } });
       }
       return route.fulfill({ status: 404 });
@@ -63,9 +66,12 @@ it.skipIf(!existsSync(chromium.executablePath()))("operates the agency detail an
     await page.getByRole("button", { name: "Změnit stav: V řešení" }).click();
     await expect.poll(() => page.getByText("Stav: V řešení · verze 2").count()).toBe(1);
     await page.getByLabel("Viditelnost").selectOption("AGENCY_INTERNAL");
+    await page.getByLabel("Typ záznamu").selectOption("comment");
     await page.getByLabel("Text záznamu").fill("Interní poznámka k řešení.");
     await page.getByRole("button", { name: "Přidat záznam" }).click();
     await expect.poll(() => page.getByText("Stav: V řešení · verze 3").count()).toBe(1);
+    await expect.poll(() => page.getByText("Interní poznámka k řešení.").count()).toBe(1);
+    expect(await page.locator("pre").count()).toBe(0);
     await page.getByLabel("Typ záznamu").selectOption("cause_confirmation");
     await page.getByLabel("Text záznamu").fill("Výslovně potvrzená příčina.");
     await page.getByRole("button", { name: "Přidat záznam" }).click();
@@ -84,7 +90,7 @@ it.skipIf(!existsSync(chromium.executablePath()))("operates the agency detail an
     await expect.poll(() => page.getByText("Stav: V řešení · verze 8").count()).toBe(1);
     expect(commands).toEqual([
       { expectedVersion: 1, command: { type: "transition", status: "IN_PROGRESS" } },
-      { expectedVersion: 2, command: { type: "action_taken", text: "Interní poznámka k řešení.", visibility: "AGENCY_INTERNAL" } },
+      { expectedVersion: 2, command: { type: "comment", text: "Interní poznámka k řešení.", visibility: "AGENCY_INTERNAL" } },
       { expectedVersion: 3, command: { type: "cause_confirmation", text: "Výslovně potvrzená příčina.", visibility: "AGENCY_INTERNAL" } },
       { expectedVersion: 4, command: { type: "assignment", assignedTo: "me" } },
       { expectedVersion: 5, command: { type: "assignment", assignedTo: null } },

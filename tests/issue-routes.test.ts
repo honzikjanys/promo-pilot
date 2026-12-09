@@ -120,6 +120,20 @@ describe("issue HTTP routes", () => {
     expect(issueRoute).not.toHaveProperty("DELETE");
   });
 
+  it("passes comment commands through the existing private PATCH and rejects extra envelope fields", async () => {
+    auth.userId = "client-user";
+    vi.mocked(service.commandIssue).mockResolvedValue({ issueId, version: 2 } as Awaited<ReturnType<typeof service.commandIssue>>);
+    const body = { expectedVersion: 1, command: { type: "comment", text: "Veřejný komentář." } };
+    const patch = (value: unknown) => issueRoute.PATCH(new Request(`http://localhost/api/v1/issues/${issueId}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+    }), context);
+    const ok = await patch(body);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(service.commandIssue).toHaveBeenCalledWith({}, "client-user", issueId, 1, body.command);
+    expect((await patch({ ...body, visibility: "AGENCY_INTERNAL" })).status).toBe(400);
+  });
+
   it("maps duplicate issue creation to a stable private HTTP 409", async () => {
     auth.userId = "client-user";
     vi.mocked(service.createCurrentIssue).mockRejectedValue(new service.IssueConflict("internal duplicate detail"));
