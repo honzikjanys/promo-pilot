@@ -22,7 +22,7 @@ describe("membership chain scope migration", () => {
         connect: async () => ({ query: queryable.query, release: () => undefined }),
       };
       const directory = fileURLToPath(new URL("../migrations", import.meta.url));
-      await applyMigrations(db, directory, migrationNames.slice(0, -2));
+      await applyMigrations(db, directory, migrationNames.slice(0, -3));
       const users = await engine.query<{ id: string }>(
         `INSERT INTO users (email, password_hash, display_name)
          VALUES ('legacy@example.test','synthetic','Legacy'),('new@example.test','synthetic','New')
@@ -40,7 +40,7 @@ describe("membership chain scope migration", () => {
         [users.rows[0].id, users.rows[1].id, workspace.id],
       );
 
-      await applyMigrations(db, directory, migrationNames.slice(-2));
+      await applyMigrations(db, directory, migrationNames.slice(-3, -1));
       const existing = await engine.query<{ scopeMode: string }>(
         "SELECT scope_mode AS \"scopeMode\" FROM memberships WHERE user_id = $1",
         [users.rows[0].id],

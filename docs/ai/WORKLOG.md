@@ -1,5 +1,13 @@
 # PromoPilot — worklog
 
+## Verzovaný číselník důvodů a životní cyklus problémů
+- Migrace 019 přidává osm provizorních důvodů v neměnné publikované verzi, normalizovaná vícečetná přiřazení důvodů s historickým snapshotem labelu a samostatný append-only agregát problémů navázaný na existující `ISSUE` pozorování. Staré skalární `reason_code`/`reason_text` zůstávají nedotčeny a nic se automaticky nemapuje; importní parser zatím nepřijímá více kódů.
+- API umožňuje číst katalog a připojit důvody; vytváření problému a lifecycle příkazy vyžadují oprávnění k přesné revizi. Klientské mutace povolují jen `requester`/`client_admin`; agenturní mutace vyžadují aktivního přiřazeného koordinátora. Interní události nezvyšují klientskou verzi a neukazují se klientovi; změny stavu jsou vždy klientsky viditelné. Timeline načítá agregát i události jedním SQL statementem.
+- Zápisy položek katalogu zamykají rodičovskou verzi `FOR SHARE`, takže se serializují s publikací. PostgreSQL regresní sada používá dvě spojení a synchronizační bariéry pro oba směry souběhu položek/publikace, prázdný katalog, dvojité vytvoření problému a souběžné verze příkazů; všech 9 PostgreSQL testů prošlo v dočasné DB obnovené z ověřené zálohy.
+- `npm test`: 232 prošlo, 9 PostgreSQL testů se přeskočilo v běžném běhu (vyžadují explicitní opt-in); cílené PGlite/route testy 14/14. `npm run lint`, `npm run typecheck`, produkční build a `git diff --check` prošly. Finální QUALITY review bez dalších nálezů; jeho cílený běh 34/34 běžných testů PostgreSQL testy pouze přeskočil.
+- Před trvalou změnou syntetické Docker DB vznikla a byla ověřena custom-format záloha v session files. Po atomické aplikaci migrace 019 přes `psql` je tam 19 migrací, publikovaná verze s 8 důvody a 0 problémů; počty organizací/pracovních prostorů/promocí zůstaly 2/2/3. DB z `.env` na portu 55432 zůstala nedotčená.
+- Otevřené limity: katalogová taxonomie čeká na potvrzení agenturou; UI, více kódů v importu a scope divizí ani obecného promotion API nejsou v tomto řezu implementované. Nepotvrzená migrace 019 se po aplikaci nesmí dodatečně přepisovat; následná změna DB kontraktu vyžaduje novou migraci.
+
 ## Řetězcový scope příloh a izolované migrace
 - Migrace 017 zavádí explicitní `WORKSPACE`/`CHAINS` scope členství. Existující členství zůstávají workspace-wide, nová mají výchozí prázdný `CHAINS` scope. Správce klienta jej nastavuje přes API s transakčním auditem předchozího a nového stavu.
 - Klientské list/download/upload/remove kontrolují u `CHAINS` všechny řetězce neprázdného zmrazeného snapshotu revize; smíšený a prázdný snapshot se odmítá. Agenturní přístup zůstává samostatný. Scope divizí ani ostatních promotion/API operací zatím není implementován: nejde o úplné splnění AC01/AC07.

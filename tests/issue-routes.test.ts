@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ userId: null as string | null }));
+vi.mock("@/lib/api-auth", () => ({
+  currentUserId: async () => auth.userId,
+}));
+vi.mock("@/lib/db", () => ({ database: {} }));
+vi.mock("@/lib/issue-service", async (original) => ({
+  ...await original<typeof import("@/lib/issue-service")>(),
+  getReasonCatalog: vi.fn(),
+  createIssue: vi.fn(),
+  commandIssue: vi.fn(),
+  getIssueTimeline: vi.fn(),
+}));
+import * as service from "@/lib/issue-service";
+import * as catalogRoute from "@/app/api/v1/reason-catalog/route";
+import * as promotionIssuesRoute from "@/app/api/v1/promotions/[promotionId]/issues/route";
+import * as issueRoute from "@/app/api/v1/issues/[issueId]/route";
+
+const promotionId = "40000000-0000-4000-8000-000000000001";
+const issueId = "40000000-0000-4000-8000-000000000002";
+const context = { params: Promise.resolve({ issueId }) };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  auth.userId = null;
+});
+
+describe("issue HTTP routes", () => {
+  it("requires authentication and marks catalog reads private", async () => {
+    expect((await catalogRoute.GET()).status).toBe(401);
+    auth.userId = "client-user";
+    vi.mocked(service.getReasonCatalog).mockResolvedValue(null);
+    const response = await catalogRoute.GET();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ catalog: null });
+  });
+
+  it("validates JSON input and passes only the server-authenticated actor and observation command", async () => {
+    auth.userId = "client-user";
+    const url = `http://localhost/api/v1/promotions/${promotionId}/issues`;
+    const invalidJson = await promotionIssuesRoute.POST(new Request(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{",
+    }), { params: Promise.resolve({ promotionId }) });
+    expect(invalidJson.status).toBe(400);
+    expect(service.createIssue).not.toHaveBeenCalled();
+
+    vi.mocked(service.createIssue).mockResolvedValue({
+      issueId, status: "OPEN", version: 1,
+    } as Awaited<ReturnType<typeof service.createIssue>>);
+    const response = await promotionIssuesRoute.POST(new Request(url, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ observationId: issueId }),
+    }), { params: Promise.resolve({ promotionId }) });
+    expect(response.status).toBe(201);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(service.createIssue).toHaveBeenCalledWith({}, "client-user", promotionId, { observationId: issueId });
+  });
+
+  it("passes explicit expectedVersion to the service and maps stale writes privately", async () => {
+    auth.userId = "agency-user";
+    vi.mocked(service.commandIssue).mockRejectedValue(new service.IssueConflict("stale"));
+    const response = await issueRoute.PATCH(new Request(`http://localhost/api/v1/issues/${issueId}`, {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expectedVersion: 4, command: { type: "transition", status: "RESOLVED" } }),
+    }), context);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.text()).not.toContain("stale");
+    expect(service.commandIssue).toHaveBeenCalledWith(
+      {}, "agency-user", issueId, 4, { type: "transition", status: "RESOLVED" },
+    );
+    expect(issueRoute).not.toHaveProperty("DELETE");
+  });
+
+  it("maps duplicate issue creation to a stable private HTTP 409", async () => {
+    auth.userId = "client-user";
+    vi.mocked(service.createIssue).mockRejectedValue(new service.IssueConflict("internal duplicate detail"));
+    const response = await promotionIssuesRoute.POST(new Request(
+      `http://localhost/api/v1/promotions/${promotionId}/issues`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ observationId: issueId }),
+      },
+    ), { params: Promise.resolve({ promotionId }) });
+    expect(response.status).toBe(409);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({
+      error: { code: "ISSUE_CONFLICT", message: "Záznam se změnil nebo příkaz není povolen." },
+    });
+  });
+});

@@ -20,6 +20,13 @@ erDiagram
   STORE ||--o{ STATUS_OBSERVATION : observed_at
   STATUS_IMPORT_BATCH ||--o{ STATUS_OBSERVATION : receives
   STATUS_OBSERVATION ||--o{ STATUS_OBSERVATION : correction_lineage
+  OBSERVATION_REASON_CATALOG_VERSION ||--|{ OBSERVATION_REASON_CATALOG_ENTRY : defines
+  STATUS_OBSERVATION ||--o{ STATUS_OBSERVATION_REASON : classifies
+  OBSERVATION_REASON_CATALOG_ENTRY ||--o{ STATUS_OBSERVATION_REASON : snapshots
+  STATUS_OBSERVATION ||--o| ISSUE : may_open
+  ISSUE ||--o{ ISSUE_EVENT : audits
+  PROMOTION_REVISION ||--o{ ISSUE : scopes
+  STORE ||--o{ ISSUE : scopes
   CLIENT_WORKSPACE ||--o{ IMPORT_PROFILE : configures
 
   CLIENT_WORKSPACE ||..o{ SALES_FACT : "future: tenant"
@@ -42,6 +49,10 @@ Provozní entity a jejich tenantové vazby jsou definované v `migrations/`. Ide
 
 Výsledky jsou append-only záznamy `status_observations`. Oprava vytvoří navázané pozorování a zachová předchůdce; původní výsledek nemění. Řetězec oprav dovoluje jen jednoho přímého následníka a efektivní přehled vynechává nahrazené předchůdce. Importní dávka uchovává snapshot mapování/parseru a čas přijetí; uložený profil je konfigurace pracovního prostoru, která nepřepisuje existující dávky.
 
+Migrace 019 přidává publikované neměnné verze číselníku důvodů a normalizovanou vazbu `status_observation_reasons`. Každá vazba zachová explicitní verzi, kód, snapshot labelu, autora a čas; kompozitní FK ji váže na přesný tenant/akci/revizi/prodejnu/status pozorování. Osm labelů v1 je výslovně provizorních a čeká na potvrzení agenturou. Původní skalární `reason_code` a `reason_text` zůstávají nedotčeny a nikdy se automaticky nepřevádějí na kódy katalogu. Změna významu vyžaduje novou verzi. Opakované připojení stejného kódu ve stejné verzi je idempotentní a nevytvoří další pozorování.
+
+`issue` je samostatný agregát navázaný kompozitními tenant/revize/prodejna/observation FK na existující pozorování statusu `ISSUE`. `observation_id` je unikátní, takže jedno pozorování může otevřít nejvýše jeden problém. Agregát kopíruje `observed_at`, `observed_date` a přesnost, ale nikdy nemění status pozorování. Stavové příkazy používají zámek řádku a expected version; append-only `issue_events` ukládají aktéra, typ aktéra, čas, viditelnost, tenant/akci/revizi/prodejnu/pozorování a payload. Přiřazení, termín, zásah, návrh řešení a explicitní potvrzení příčiny jsou oddělené event types; zásah ani návrh samy o sobě nepotvrzují příčinu.
+
 | Pole / koncept | Význam a jednotka | Nullable / chybění | Grain | Čas a původ |
 |---|---|---|---|---|
 | `workspace_id` | Klientský pracovní prostor; tenant identity, nikoli hodnota převzatá ze souboru | Ne | Jeden tenant objektu | Určuje scope autorizace |
@@ -57,7 +68,11 @@ Výsledky jsou append-only záznamy `status_observations`. Oprava vytvoří nav�
 | `imported_at` | Zápis pozorování při commitu, UTC timestamp | Ne | Jedno pozorování | Systémový čas záznamu |
 | `source_system`, `source_record_id` | Systém původu a jeho identifikátor záznamu | Zdroj ne; ID ano | Zdrojový záznam v tenant scope | Deduplikace používá zdrojové ID, jinak obsahový klíč |
 | `correction_of`, `correction_reason` | Předchůdce opravy a povinné zdůvodnění | Ano pouze pro kořenové pozorování | Jedna hrana lineage | Původní observation zůstává beze změny; autor a čas jsou dohledatelné přes batch |
-| `reason_code`, `reason_text` | Zdrojový důvod/kód a původní volný text | Ano | Jeden výsledek; kódy mohou být vícečetné v budoucím modelu | Současné schéma uchovává nejvýše jeden textový `reason_code` bez verzovaného číselníku; více kódů, jejich číselník i zachování původního textu vyžadují navazující provozní změnu |
+| `reason_code`, `reason_text` | Původní skalární zdrojový kód a volný text | Ano | Jeden výsledek | Kompatibilita; žádné implicitní mapování do katalogu |
+| `status_observation_reasons` | Explicitní vícehodnotové zařazení s FK na publikovanou verzi/kód a snapshot labelu | Nula nebo více | Jedna vazba observation × katalogová verze × reason code | Uchovává aktéra/čas; nevytváří ani nepočítá další observation |
+| katalog důvodů/verze a entries | Verzovaný význam kódu a label; publikované záznamy jsou neměnné | Verze/kód/label nejsou nullable | Jeden význam kódu v publikované verzi | v1 je provizorní; agency confirmation čeká, změny se vydávají jako nová verze |
+| `issue` | Provozní následná práce k jednomu existujícímu `ISSUE` observation | Nejvýše jeden na observation | Jeden issue × observation | Uchovává přesnou tenant/revizi/prodejnu a kopii času pozorování; status observation nemění |
+| `issue_events` | Append-only lifecycle/audit událost s visibility a explicitním aktérem/časem | Událost v každé verzi | Jeden event | Odděluje stav, assignment, due-date, action, proposed solution a explicitní cause confirmation |
 | `evidence_url` | Odkaz na autorizovaný externí důkaz, nikoli kopie fotografie | Ano | Jeden výsledek | Aplikace odkaz automaticky nestahuje |
 | data-quality flags | Transparentní příznaky jako `missing_revision`, `date_only`, `missing_reason`, `unmapped_product` | Ano, pouze když je příznak pravdivý | Záznam nebo konkrétní pole | Technický význam; nejde o skóre, příčinu ani AI confidence |
 
@@ -144,6 +159,7 @@ Provozní migrační řada je verzována soubory v `migrations/` a registrována
 | [013_status_imports.sql](../migrations/013_status_imports.sql) | Importní dávky/řádky a append-only pozorování s časem a původem |
 | [014_status_observation_corrections.sql](../migrations/014_status_observation_corrections.sql) | Korekční lineage, důvod a integrita předchůdce |
 | [015_status_import_profiles.sql](../migrations/015_status_import_profiles.sql) | Workspace-scoped profily importního mapování a parseru |
+| [019_reason_catalog_and_issues.sql](../migrations/019_reason_catalog_and_issues.sql) | Neměnný publikovaný číselník, normalizované vícečetné důvody a issue lifecycle |
 
 Význam konkrétních tabulek a kontrol je určen migračním SQL, nikoli pouze tímto přehledem. Rollback migrace, která přidala auditní historii, vyžaduje zálohu a explicitní rozhodnutí o zachování dat.
 
@@ -151,7 +167,8 @@ Význam konkrétních tabulek a kontrol je určen migračním SQL, nikoli pouze 
 
 - `SalesFact`, `CostFact`, `CalendarContext` tabulky/importéry, mapování a analytické výpočty.
 - `PredictionRun`, `Recommendation`, `AnalysisRun`, model serving, LLM, embeddingy, feature store, trénování, forecast a automatická doporučení.
-- Verzovaný vícečetný číselník reason codes a kompletní lifecycle problémů/náprav dosud nejsou v provozním schématu implementovány; požadují samostatnou migraci, kontrakt a regresní testy.
+- Významy/labely reason v1 jsou provizorní; agentura je musí potvrdit, než budou považovány za finální business taxonomii. Import parser zatím nepřijímá více reason codes; autorizovaná observation-reasons API ukládá explicitní vazby odděleně.
+- Issue lifecycle API existuje bez UI. Klientské čtení vyžaduje workspace membership a chain scope přes přesnou frozen revision; všechny klientské mutace důvodů a issue navíc vyžadují `requester` nebo `client_admin`. Agenturní čtení/příkazy vyžadují aktivní membership koordinátora a přesné workspace assignment. Stavové přechody jsou vždy `CLIENT`; klientská timeline vynechá `AGENCY_INTERNAL` eventy a payload, používá souvislé veřejné pořadí a veřejná verze se při interních změnách nemění. Agentura používá samostatnou globální verzi.
 - Externí kalendáře, prodejní datové feedy, kompletní SalesApp odpovědi a fotografie.
 
 Každá budoucí implementace vyžaduje schválený datový kontrakt, oprávnění a retenční pravidla, tenant/visibility testy, migraci, provenance a kontrolu reprodukovatelnosti. Tento dokument neslibuje dostupnost dat ani přesnost budoucího modelu.
