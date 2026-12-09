@@ -19,6 +19,7 @@ describe("realization summary UI", () => {
     expect(html).toContain("Snapshot přijaté revize neobsahuje žádné prodejny");
     expect(html.match(/N\/A/g)).toHaveLength(3);
     expect(html).toContain("Opoždění ani zastaralost nelze určit");
+    expect(html).toContain("plán a skutečnost návštěv ani frekvence kontroly nejsou implementovány");
     expect(html).not.toContain("100 %");
   });
 

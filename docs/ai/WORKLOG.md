@@ -13,6 +13,10 @@
 - Ověření implementace: cílené 58/58 dle DEVELOPER, nezávislé cílené QUALITY 54/54; kompletní `npm test` 262 passed / 9 skipped. Lint, typecheck, `git diff --check` a izolovaný build bez `.env` prošly. Syntetické Chromium ověřilo obě UI; vizuální, mobilní a živé PostgreSQL concurrency ověření neproběhlo. Migrace se spouštěla pouze v PGlite.
 - AC18 zůstává částečné: obecné komentáře k promocím a prodejnám nejsou implementované. Aktuální export, search a notification code issue eventy nečte; budoucí integrační plochy vyžadují vlastní visibility testy. Žádná produkční ani běžící lokální DB nebyla změněna.
 
+## AC22 — bez domýšlení opoždění
+- Souhrn realizace výslovně upozorňuje, že plán/skutečnost návštěv ani frekvence kontrol nejsou implementovány; proto neodvozuje opoždění ani zastaralost. Cílená UI regrese ověřuje upozornění a zobrazení N/A pro prázdný snapshot.
+- Jde o bezpečnou hranici, ne o dokončené vyhodnocování frekvence. Návštěvní data a vlastní kalendář nejsou součástí MVP. Před zavedením periodických kontrol musí být definovány anchor, tolerance a cutoff; pravidla „první možná“/„při každé návštěvě“ vyžadují zdroj návštěv.
+
 ## Klientské UI pro problémy a důvody
 - Detail promoce nyní nabízí seznam problémů se stránkováním, detail veřejné timeline, vytvoření problému z aktuálního jednoznačného ISSUE pozorování a explicitní přidání důvodů z publikovaného katalogu. Původní importní kód/text se zachovávají; API pouze appenduje strukturované důvody, UI nenabízí nepodporované odstranění.
 - Kandidáti pocházejí jen z přesné účinné přijaté revize, po vyloučení oprav a již vytvořených problémů; konflikt, více současných reportů a neověřená revize se nezobrazují jako způsobilý kandidát. Výběr je stránkován po 200; založení se ověřuje znovu cíleným dotazem a pod zámky, nezávisle na limitu stránky. Regrese ověřuje 205 pozorování, druhou stránku i odebrání již použitého kandidáta.
