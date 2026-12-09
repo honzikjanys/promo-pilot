@@ -441,12 +441,37 @@ async function createIssueInTransaction(client: TransactionClient, userId: strin
 // The HTTP creation flow only accepts current candidates. The workspace lock
 // serializes against status import commits; the promotion lock serializes
 // against acceptance. Re-evaluate after both locks, in a fresh statement.
+// The preliminary write check avoids taking exclusive locks for known readers;
+// lockAuthorizedObservation still rechecks the current scope and role under locks.
+async function assertCandidateWriter(db: Queryable, userId: string, promotionId: string, observationId: string) {
+  const result = await db.query<{ allowed: boolean }>(`
+    SELECT (
+      EXISTS (SELECT 1 FROM agency_workspace_assignments assignment
+        JOIN agency_memberships agency ON agency.user_id = assignment.coordinator_user_id
+         AND agency.role = 'agency_coordinator'
+       WHERE assignment.workspace_id = promotion.workspace_id
+         AND assignment.coordinator_user_id = $1 AND assignment.coordinator_role = 'agency_coordinator')
+      OR EXISTS (SELECT 1 FROM memberships member
+        WHERE member.workspace_id = promotion.workspace_id AND member.user_id = $1
+          AND member.role IN ('requester', 'client_admin'))
+    ) AS allowed
+    FROM status_observations observation
+    JOIN promotions promotion ON promotion.id = observation.promotion_id AND promotion.workspace_id = observation.workspace_id
+    JOIN promotion_revisions revision ON revision.id = observation.revision_id
+      AND revision.promotion_id = observation.promotion_id AND revision.workspace_id = observation.workspace_id
+    WHERE observation.id = $2 AND promotion.id = $3 AND ${authorizedPromotion}`,
+  [userId, observationId, promotionId]);
+  if (!result.rows[0]) throw new IssueNotFound();
+  if (!result.rows[0].allowed) throw new IssueForbidden();
+}
+
 export async function createCurrentIssue(db: Database, userId: string, promotionId: string, input: unknown) {
   assertUuid(promotionId);
   const parsed = createIssueInput.safeParse(input);
   if (!parsed.success) throw new IssueInputError("Je nutné uvést UUID existujícího pozorování.");
   return transaction(db, async (client) => {
     if (!await isCurrentIssueCandidate(client, userId, promotionId, parsed.data.observationId)) throw new IssueNotFound();
+    await assertCandidateWriter(client, userId, promotionId, parsed.data.observationId);
     const promotion = await client.query<{ workspaceId: string }>(
       `SELECT workspace_id AS "workspaceId" FROM promotions WHERE id = $1`, [promotionId]);
     if (!promotion.rows[0]) throw new IssueNotFound();
@@ -506,6 +531,51 @@ export async function listIssues(db: Queryable, userId: string, promotionId: str
   return { issues: result.rows.slice(0, 50).map((row) => ({
     ...projectIssue(row), storeCode: row.storeCode, chainCode: row.chainCode, storeName: row.storeName,
   })), page, hasMore: result.rows.length > 50 };
+}
+
+/** Membership, assignment and issue selection share a single statement snapshot. */
+export async function listAgencyIssues(db: Queryable, userId: string, page = 1) {
+  if (!Number.isInteger(page) || page < 1 || page > 1000) throw new IssueInputError("Neplatná stránka.");
+  type Row = {
+    issueId: string | null; version: number; status: IssueStatus; assignedTo: string | null;
+    assignedName: string | null; dueAt: Date | null; createdAt: Date | null; observedDate: string;
+    workspaceName: string; promotionCode: string; promotionTitle: string;
+    storeCode: string; chainCode: string; storeName: string;
+  };
+  const result = await db.query<Row>(`
+    WITH coordinator AS (
+      SELECT user_id FROM agency_memberships
+       WHERE user_id = $1 AND role = 'agency_coordinator'
+    )
+    SELECT selected.* FROM coordinator
+    LEFT JOIN LATERAL (
+      SELECT issue.id AS "issueId", issue.version, issue.status,
+             issue.assigned_to AS "assignedTo", assignee.display_name AS "assignedName",
+             issue.due_at AS "dueAt", issue.created_at AS "createdAt", issue.observed_date::text AS "observedDate",
+             workspace.name AS "workspaceName", promotion.promotion_code AS "promotionCode",
+             revision.title AS "promotionTitle", store.store_code AS "storeCode",
+             store.chain_code AS "chainCode", store.name AS "storeName"
+        FROM agency_workspace_assignments assignment
+        JOIN issues issue ON issue.workspace_id = assignment.workspace_id
+        JOIN client_workspaces workspace ON workspace.id = issue.workspace_id
+        JOIN promotions promotion ON promotion.id = issue.promotion_id AND promotion.workspace_id = issue.workspace_id
+        JOIN promotion_revisions revision ON revision.id = issue.revision_id
+         AND revision.promotion_id = issue.promotion_id AND revision.workspace_id = issue.workspace_id
+        JOIN promotion_revision_stores store ON store.workspace_id = issue.workspace_id
+         AND store.promotion_id = issue.promotion_id AND store.promotion_revision_id = issue.revision_id
+         AND store.store_id = issue.store_id
+        LEFT JOIN users assignee ON assignee.id = issue.assigned_to
+       WHERE assignment.coordinator_user_id = coordinator.user_id
+         AND assignment.coordinator_role = 'agency_coordinator'
+       ORDER BY issue.created_at DESC, issue.id
+       LIMIT 51 OFFSET $2
+    ) selected ON true
+    ORDER BY selected."createdAt" DESC NULLS LAST, selected."issueId"`, [userId, (page - 1) * 50]);
+  if (!result.rows.length) throw new IssueForbidden();
+  const issues = result.rows.filter((row) => row.issueId !== null).slice(0, 50).map((row) => ({
+    ...row, issueId: row.issueId!, dueAt: row.dueAt?.toISOString() ?? null, createdAt: row.createdAt?.toISOString() ?? null,
+  }));
+  return { issues, page, hasMore: result.rows.length > 50 };
 }
 
 export async function getIssueTimeline(db: Queryable, userId: string, issueId: string) {

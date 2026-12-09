@@ -28,7 +28,7 @@ export default async function AgencyPage({ searchParams }: { searchParams: Promi
         <Link className="wordmark" href="/">Promo<span>Pilot</span></Link>
         <div className="account-tools"><span>{session.user.name ?? session.user.email}</span><SignOutButton /></div>
       </header>
-      <div className="workspace-bar"><span className="eyebrow">AGENTURNÍ PORTÁL</span><strong>Kontrola a přijetí revizí</strong><Link href="/agency/imports">Import statusů</Link></div>
+      <div className="workspace-bar"><span className="eyebrow">AGENTURNÍ PORTÁL</span><strong>Kontrola a přijetí revizí</strong><Link href="/agency/imports">Import statusů</Link><Link href="/agency/issues">Problémy</Link></div>
       <div className="content"><AgencyPortal
         initialAcceptances={acceptances}
         initialExportBatches={exportData.batches}

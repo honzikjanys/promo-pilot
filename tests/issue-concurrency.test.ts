@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Database, TransactionClient } from "@/lib/db-types";
 import { issueHttpError } from "@/lib/issue-http";
-import { createCurrentIssue, createIssue, IssueConflict } from "@/lib/issue-service";
+import { createCurrentIssue, createIssue, IssueConflict, IssueForbidden } from "@/lib/issue-service";
 
 // Model the row lock, not PostgreSQL itself: both requests must reach the lock
 // before the first insert is allowed to proceed.
@@ -25,6 +25,8 @@ describe("issue creation serialization model", () => {
           expect(sql).not.toContain("OFFSET");
           reads++;
           rows = reads === 1 ? [marker, { observationId }] : [marker];
+        } else if (sql.includes("AS allowed")) {
+          rows = [{ allowed: true }];
         } else if (sql.includes('SELECT workspace_id AS "workspaceId"')) {
           rows = [{ workspaceId: "workspace" }];
         }
@@ -37,6 +39,53 @@ describe("issue creation serialization model", () => {
     expect(reads).toBe(2);
     expect(queries.findIndex((sql) => sql.includes("client_workspaces WHERE"))).toBeLessThan(
       queries.findIndex((sql) => sql.includes("promotions WHERE id = $1 AND workspace_id")));
+    expect(queries.some((sql) => sql.includes("INSERT INTO issues"))).toBe(false);
+    expect(queries).toContain("ROLLBACK");
+  });
+
+  it("rejects a reader before any exclusive workspace, promotion or observation lock", async () => {
+    const observationId = "40000000-0000-4000-8000-000000000001";
+    const promotionId = "40000000-0000-4000-8000-000000000002";
+    const queries: string[] = [];
+    const client: TransactionClient = {
+      query: async <Row>(sql: string) => {
+        queries.push(sql);
+        const rows = sql.includes("WITH visible AS") ? [{ observationId: null }, { observationId }]
+          : sql.includes("AS allowed") ? [{ allowed: false }] : [];
+        return { rows: rows as Row[] };
+      },
+      release: () => undefined,
+    };
+    const db: Database = { query: client.query, connect: async () => client };
+    await expect(createCurrentIssue(db, "reader", promotionId, { observationId })).rejects.toBeInstanceOf(IssueForbidden);
+    expect(queries.some((sql) => sql.includes("AS allowed"))).toBe(true);
+    expect(queries.some((sql) => /FOR\s+UPDATE/i.test(sql))).toBe(false);
+    expect(queries).toContain("ROLLBACK");
+  });
+
+  it("rechecks the write role under the final scope lock if it changed after preflight", async () => {
+    const observationId = "40000000-0000-4000-8000-000000000001";
+    const promotionId = "40000000-0000-4000-8000-000000000002";
+    const queries: string[] = [];
+    const client: TransactionClient = {
+      query: async <Row>(sql: string) => {
+        queries.push(sql);
+        let rows: unknown[] = [];
+        if (sql.includes("WITH visible AS")) rows = [{ observationId: null }, { observationId }];
+        else if (sql.includes("AS allowed")) rows = [{ allowed: true }];
+        else if (sql.includes('SELECT workspace_id AS "workspaceId"')) rows = [{ workspaceId: "workspace" }];
+        else if (sql.includes("FOR UPDATE OF observation")) rows = [{
+          observationId, workspaceId: "workspace", promotionId, revisionId: "revision", actorKind: "CLIENT",
+        }];
+        else if (sql.includes("FOR SHARE OF member")) rows = [{ id: "membership", role: "reader" }];
+        return { rows: rows as Row[] };
+      },
+      release: () => undefined,
+    };
+    const db: Database = { query: client.query, connect: async () => client };
+    await expect(createCurrentIssue(db, "actor", promotionId, { observationId })).rejects.toBeInstanceOf(IssueForbidden);
+    expect(queries.some((sql) => sql.includes("FOR UPDATE OF observation"))).toBe(true);
+    expect(queries.some((sql) => sql.includes("FOR SHARE OF member"))).toBe(true);
     expect(queries.some((sql) => sql.includes("INSERT INTO issues"))).toBe(false);
     expect(queries).toContain("ROLLBACK");
   });

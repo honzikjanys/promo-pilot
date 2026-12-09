@@ -12,11 +12,13 @@ vi.mock("@/lib/issue-service", async (original) => ({
   commandIssue: vi.fn(),
   getIssueTimeline: vi.fn(),
   listIssueCandidates: vi.fn(),
+  listAgencyIssues: vi.fn(),
 }));
 import * as service from "@/lib/issue-service";
 import * as catalogRoute from "@/app/api/v1/reason-catalog/route";
 import * as promotionIssuesRoute from "@/app/api/v1/promotions/[promotionId]/issues/route";
 import * as issueRoute from "@/app/api/v1/issues/[issueId]/route";
+import * as agencyIssuesRoute from "@/app/api/v1/agency/issues/route";
 
 const promotionId = "40000000-0000-4000-8000-000000000001";
 const issueId = "40000000-0000-4000-8000-000000000002";
@@ -28,6 +30,27 @@ beforeEach(() => {
 });
 
 describe("issue HTTP routes", () => {
+  it("authenticates and privately paginates the coordinator list with standard errors", async () => {
+    const request = (query = "") => new Request(`http://localhost/api/v1/agency/issues${query}`);
+    const unauth = await agencyIssuesRoute.GET(request());
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("Cache-Control")).toBe("private, no-store");
+    auth.userId = "agency-user";
+    vi.mocked(service.listAgencyIssues).mockResolvedValue({ issues: [], page: 2, hasMore: true });
+    const ok = await agencyIssuesRoute.GET(request("?page=2"));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(service.listAgencyIssues).toHaveBeenCalledWith({}, "agency-user", 2);
+    expect((await agencyIssuesRoute.GET(request("?page=1001"))).status).toBe(400);
+    vi.mocked(service.listAgencyIssues).mockRejectedValue(new service.IssueForbidden());
+    const denied = await agencyIssuesRoute.GET(request());
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("Cache-Control")).toBe("private, no-store");
+    vi.mocked(service.listAgencyIssues).mockRejectedValue(new Error("private detail"));
+    const failed = await agencyIssuesRoute.GET(request());
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).not.toContain("private detail");
+  });
   it("paginates authorized candidates through a private no-store GET", async () => {
     auth.userId = "client-user";
     vi.mocked(service.listIssueCandidates).mockResolvedValue({ candidates: [], page: 2, hasMore: true });

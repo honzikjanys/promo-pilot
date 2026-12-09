@@ -8,7 +8,7 @@ import { createChain, createStore } from "@/lib/reference-data-service";
 import { createStorePanel } from "@/lib/store-panel-service";
 import {
   addObservationReasons, commandIssue, createIssue, getIssueTimeline, getReasonCatalog,
-  IssueConflict, IssueForbidden, IssueInputError, IssueNotFound, listIssues,
+  IssueConflict, IssueForbidden, IssueInputError, IssueNotFound, listAgencyIssues, listIssues,
 } from "@/lib/issue-service";
 
 let engine: PGlite;
@@ -117,6 +117,61 @@ beforeEach(async () => {
 afterEach(async () => { await engine.close(); });
 
 describe("versioned reasons and issue lifecycle", () => {
+  it("lists only exactly assigned agency workspaces, denies other roles and rechecks assignment", async () => {
+    const issue = await createIssue(db, requester, promotion.id, { observationId });
+    expect(await listAgencyIssues(db, coordinator)).toMatchObject({
+      page: 1, hasMore: false, issues: [{ issueId: issue.issueId, workspaceName: "Issue test workspace",
+        promotionCode: "ISS-1", promotionTitle: "Issue promotion", storeCode: "001", status: "OPEN", version: 1 }],
+    });
+    expect((await listAgencyIssues(db, unassignedCoordinator)).issues).toEqual([]);
+    await expect(listAgencyIssues(db, agencyAdmin)).rejects.toBeInstanceOf(IssueForbidden);
+    await expect(listAgencyIssues(db, requester)).rejects.toBeInstanceOf(IssueForbidden);
+    await expect(listAgencyIssues(db, coordinator, 0)).rejects.toBeInstanceOf(IssueInputError);
+    await expect(listAgencyIssues(db, coordinator, 1001)).rejects.toBeInstanceOf(IssueInputError);
+    expect((await listAgencyIssues(db, coordinator, 2)).issues).toEqual([]);
+    await engine.query("DELETE FROM agency_workspace_assignments WHERE coordinator_user_id=$1", [coordinator]);
+    expect((await listAgencyIssues(db, coordinator)).issues).toEqual([]);
+    await expect(getIssueTimeline(db, coordinator, issue.issueId)).rejects.toBeInstanceOf(IssueNotFound);
+  });
+
+  it("combines multiple assigned workspaces without exposing an unassigned workspace", async () => {
+    const first = await createIssue(db, requester, promotion.id, { observationId });
+    await engine.query("INSERT INTO memberships (user_id,workspace_id,role,scope_mode) VALUES ($1,$2,'requester','WORKSPACE')", [requester, foreignWorkspace]);
+    const chain = await createChain(db, requester, { workspaceId: foreignWorkspace, code: "FOREIGN", name: "Foreign chain" });
+    const store = await createStore(db, requester, { workspaceId: foreignWorkspace, chainId: chain.id,
+      storeCode: "002", name: "Foreign store", city: "Brno", isActive: true, isServiceable: true });
+    const panel = await createStorePanel(db, requester, { workspaceId: foreignWorkspace, name: "Foreign panel",
+      storeIds: [store.id], acknowledgeUnserviceable: false });
+    const secondPromotion = await createPromotion(db, requester, { workspaceId: foreignWorkspace, code: "FOREIGN-1",
+      title: "Foreign promotion", productName: "Synthetic", type: "CDU", startDate: "2026-10-01",
+      endDate: "2026-10-31", panelRevisionId: panel.currentRevisionId, acknowledgeUnserviceable: false, questionnaire: { mode: "NONE" } });
+    await engine.query("BEGIN");
+    const batch = (await engine.query<{ id: string; receivedAt: Date }>(
+      `INSERT INTO status_import_batches (workspace_id,created_by,source_system,mapping_snapshot,mapping_version,parsing_snapshot,file_sha256,received_at)
+       VALUES ($1,$2,'synthetic','{}',1,'{}',repeat('c',64),now()) RETURNING id, received_at AS "receivedAt"`,
+      [foreignWorkspace, requester])).rows[0];
+    await engine.query("INSERT INTO status_import_rows (batch_id,workspace_id,row_no,feedback) VALUES ($1,$2,2,'{}')", [batch.id, foreignWorkspace]);
+    await engine.query("UPDATE status_import_batches SET sealed=true WHERE id=$1", [batch.id]);
+    const observation = (await engine.query<{ id: string }>(
+      `INSERT INTO status_observations
+       (workspace_id,promotion_id,revision_id,store_id,batch_id,row_no,source_system,content_hash,dedup_key,source_status,status,
+        observed_at,observed_date,time_precision,original_time,original_timezone,revision_known,received_at)
+       VALUES ($1,$2,$3,$4,$5,2,'synthetic',repeat('d',64),'foreign-1','ISSUE','ISSUE',
+        '2026-10-12T10:00:00Z','2026-10-12','TIMESTAMP','2026-10-12T11:00:00+01:00','+01:00',true,$6) RETURNING id`,
+      [foreignWorkspace, secondPromotion.id, secondPromotion.revisionId, store.id, batch.id, batch.receivedAt])).rows[0];
+    await engine.query(`UPDATE status_import_batches SET status='COMMITTED',version=2,committed_at=now(),
+      committed_by=$2,commit_key=gen_random_uuid(),inserted_count=1 WHERE id=$1`, [batch.id, requester]);
+    await engine.query("COMMIT");
+    const second = await createIssue(db, requester, secondPromotion.id, { observationId: observation.id });
+    expect((await listAgencyIssues(db, coordinator)).issues.map((item) => item.issueId)).toEqual([first.issueId]);
+    expect(JSON.stringify(await listAgencyIssues(db, coordinator))).not.toContain("Foreign");
+    await engine.query(`INSERT INTO agency_workspace_assignments (workspace_id,coordinator_user_id,assigned_by)
+      VALUES ($1,$2,$3)`, [foreignWorkspace, coordinator, agencyAdmin]);
+    expect((await listAgencyIssues(db, coordinator)).issues.map((item) => item.issueId).sort())
+      .toEqual([first.issueId, second.issueId].sort());
+    await engine.query("DELETE FROM agency_workspace_assignments WHERE workspace_id=$1 AND coordinator_user_id=$2", [workspace, coordinator]);
+    expect((await listAgencyIssues(db, coordinator)).issues.map((item) => item.issueId)).toEqual([second.issueId]);
+  });
   it("reapplies migration safely and never rewrites a published catalog version", async () => {
     const directory = fileURLToPath(new URL("../migrations", import.meta.url));
     await applyMigrations(db, directory, ["019_reason_catalog_and_issues.sql"]);

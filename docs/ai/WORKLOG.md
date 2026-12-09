@@ -1,5 +1,12 @@
 # PromoPilot — worklog
 
+## Agenturní UI problémů
+- `/agency/issues` nabízí stránkovaný seznam problémů napříč pouze workspaces přiřazenými aktivnímu `agency_coordinator`; serverovou kontrolu role a přiřazení používá i list API. Detail ukazuje timeline včetně agenturních interních událostí; koordinátor může měnit povolený stav, přiřadit/odebrat sebe, nastavit/odebrat termín, přidat veřejný či interní záznam a výslovně potvrdit příčinu. Každý příkaz posílá očekávanou verzi; konflikt nabízí načtení aktuálních dat.
+- Před vytvořením problému API nejprve ověří právo zápisu bez exkluzivních zámků; po získání zámků se scope a role ověřují znovu. Regresní testy pokrývají odmítnutého čtenáře, který nesmí blokovat workspace locky.
+- QUALITY opakovaně ověřil regresní opravy: nezměněný termín se zachová a smaže se jen explicitní akcí; draft text a viditelnost se při přepnutí problému resetují; neexistující jarní a dvojznačný podzimní lokální čas se odmítnou před odesláním. Kontrolované Chromium testuje Europe/Prague.
+- Ověření implementace: `npm test` 258 prošlo, 9 PostgreSQL testů přeskočeno; `npm run lint`, `npm run typecheck`, `npm run build` a `git diff --check` prošly. Finální nezávislá cílená kontrola QUALITY: 34/34 testů, osm DST hranic v Praze, targeted ESLint, typecheck a `git diff --check` prošly. Testy používají syntetická data a mockované HTTP; model zámků není skutečný PostgreSQL concurrency test.
+- Omezení: vizuální a mobilní kontrola UI nebyla provedena. Formulář termínu používá lokální čas počítače; výpis událostí a termínů je formátován v Europe/Prague. Žádná migrace ani změna lokální nebo produkční DB neproběhla; implementace čeká na commit/push.
+
 ## Klientské UI pro problémy a důvody
 - Detail promoce nyní nabízí seznam problémů se stránkováním, detail veřejné timeline, vytvoření problému z aktuálního jednoznačného ISSUE pozorování a explicitní přidání důvodů z publikovaného katalogu. Původní importní kód/text se zachovávají; API pouze appenduje strukturované důvody, UI nenabízí nepodporované odstranění.
 - Kandidáti pocházejí jen z přesné účinné přijaté revize, po vyloučení oprav a již vytvořených problémů; konflikt, více současných reportů a neověřená revize se nezobrazují jako způsobilý kandidát. Výběr je stránkován po 200; založení se ověřuje znovu cíleným dotazem a pod zámky, nezávisle na limitu stránky. Regrese ověřuje 205 pozorování, druhou stránku i odebrání již použitého kandidáta.
