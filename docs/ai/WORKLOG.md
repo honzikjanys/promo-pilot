@@ -1,5 +1,11 @@
 # PromoPilot — worklog
 
+## XLSX-only provoz bez SalesApp — AC19/20 částečně
+- Aktuální rozhodnutí: první verze zůstává u souborového XLSX toku; žádný runtime SalesApp konektor, mock ani `/integrations` obrazovka. Existující CSV status import zůstává lokální alternativou a nebyl odstraněn.
+- Regresní service-level workflow v `tests/approval-workflow.test.ts` prochází syntetickou promoci od založení přes schválení a agenturní přijetí až k XLSX exportu, ručnímu potvrzení a XLSX importu statusu; externí `fetch` je nahrazen fail-fast spy a nesmí být zavolán. `tests/agency-portal.test.ts` vykreslí dávku ve stavu `UPLOAD_CONFIRMED` a ověřuje SSR text, že ruční potvrzení není důkazem nahrání a SalesApp není označen jako připojený.
+- Ověření: `npm test -- tests/approval-workflow.test.ts tests/agency-portal.test.ts` 54/54; po rozšíření UI fixture `npm test -- tests/agency-portal.test.ts` 1/1; targeted ESLint, `npm run typecheck` a `git diff --check` prošly. QUALITY po opravě původních P2/P3 nálezů potvrdil bez dalších nálezů.
+- AC19/20 jsou částečně ověřené: není konfigurační přepínač integrace ani produkční adaptér, a XLSX kompatibilita s cílovým systémem zůstává nepotvrzená. Žádná DB migrace, externí volání ani nasazení se tímto řezem nepřidává.
+
 ## Agenturní UI problémů
 - `/agency/issues` nabízí stránkovaný seznam problémů napříč pouze workspaces přiřazenými aktivnímu `agency_coordinator`; serverovou kontrolu role a přiřazení používá i list API. Detail ukazuje timeline včetně agenturních interních událostí; koordinátor může měnit povolený stav, přiřadit/odebrat sebe, nastavit/odebrat termín, přidat veřejný či interní záznam a výslovně potvrdit příčinu. Každý příkaz posílá očekávanou verzi; konflikt nabízí načtení aktuálních dat.
 - Před vytvořením problému API nejprve ověří právo zápisu bez exkluzivních zámků; po získání zámků se scope a role ověřují znovu. Regresní testy pokrývají odmítnutého čtenáře, který nesmí blokovat workspace locky.

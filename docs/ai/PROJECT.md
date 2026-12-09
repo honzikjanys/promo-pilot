@@ -37,7 +37,7 @@ Přílohové listy kombinují prodejny, vlastní otázky, povinnost, možnosti o
 7. Import výsledných statusů z XLSX/CSV s kontrolou a náhledem.
 8. Přehled realizace, problémy, komentáře a interní oznámení.
 9. Audit, provozní dokumentace, zálohy a bezpečnostní testy.
-10. Rozhraní a simulátor budoucí integrace SalesApp.
+10. Aktuální MVP používá souborový režim XLSX; konektor ani simulátor SalesApp se neimplementuje.
 11. Datový základ pro budoucí AI podle oddílu 21, bez implementace AI funkcí.
 
 ### Pozdější etapy
@@ -198,12 +198,14 @@ Frekvence: jednou; první možná návštěva; při každé návštěvě; každ�
 
 ## 11. Budoucí integrace SalesApp
 
-Doména je nezávislá na konkrétním dodavateli. Implementujte porty a adaptéry:
+Doména zůstává nezávislá na konkrétním dodavateli. Aktuální produktové rozhodnutí je souborový tok XLSX bez SalesApp konektoru ani mocku/simulátoru. Stávající CSV status import zůstává podpůrnou lokální možností a není externí integrací. Budoucí napojení vyžaduje nové rozhodnutí a potvrzený kontrakt.
+
+Budoucí porty a adaptéry:
 - PromotionDeliveryAdapter: validate, prepare, deliver, acknowledge, capabilities.
 - ResultSourceAdapter: validateBatch, normalize, import; později pull/push.
 - ExternalIdentityMapping: klient, systém, typ objektu, interní ID, externí ID.
 
-První adaptéry: XLSX export + manuální potvrzení; XLSX/CSV status import; mock SalesApp pro testy. Mock nesmí mít produkční označení 'připojeno'. Budoucí SalesApp adaptér má být disabled, dokud není nakonfigurován a ověřen skutečný kontrakt.
+Současný souborový tok: XLSX export + manuální potvrzení; XLSX/CSV status import. Neprezentujte ruční potvrzení jako ověření nahrání do externího systému.
 
 Budoucí payload obsahuje promotion_id, revision_id, action, client reference, products, store snapshots, questionnaire snapshot a attachment references podle potvrzených capabilities. Statusy obsahují zdrojové identifikátory, čas, revizi, status, důvod a detail URL. Fotky/kompletní odpovědi zůstávají primárně v SalesApp.
 
@@ -289,7 +291,7 @@ Pracovní výkonnostní cíle, ověřit na popsaném prostředí: 20 klientů, 1
 | AC17 | Aktualizace panelu nezmění snapshot přijaté akce |
 | AC18 | Interní komentář se neobjeví klientovi v API, exportu, notifikaci ani search |
 | AC19 | Vypnutí integrace neblokuje plánování, schvalování, export ani import |
-| AC20 | Mock integrace se nezobrazuje jako funkční produkční SalesApp spojení |
+| AC20 | Mock ani konektor se nezobrazují jako funkční produkční SalesApp spojení |
 | AC21 | Zavření problému bez nové kontroly nezmění status posledního pozorování |
 | AC22 | Frekvence 'při návštěvě' bez návštěvových dat nezobrazuje domyšlené porušení |
 | AC23 | Privátní soubor nelze stáhnout bez oprávnění; malicious formule a upload jsou bezpečně odmítnuté/ošetřené |
@@ -357,7 +359,7 @@ Demo musí ukázat dva klienty, různé role, schvalovací trasu s dvěma kroky,
 | Definice statusů a jejich zdroj | Konfigurovatelná mapa; UNKNOWN odděleně |
 | Visit data pro kontrolu frekvencí | Upozornit na nedostupnost, nepředstírat kontrolu |
 | Hosting, SSO, retence, SLA | Lokální Docker provoz a zdokumentované volby |
-| Budoucí SalesApp API | Porty/mock, produkční konektor disabled |
+| Budoucí SalesApp API | Odloženo: v aktuálním MVP bez portu, mocku, simulátoru i konektoru |
 
 ## 20. Startovací prompt pro LEAD
 

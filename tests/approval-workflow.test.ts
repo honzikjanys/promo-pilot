@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import ExcelJS from "exceljs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
 import { applyMigrations, migrationNames } from "../scripts/migrate";
 import { commitStatusImport, getStatusImport, ImportConflictError, ImportForbiddenError, inspectStatusImport, listImportProfiles, saveImportProfile, listImportWorkspaces, listStatusObservations, previewStatusImport } from "@/lib/status-import-service";
@@ -1763,6 +1763,54 @@ describe("versioned agency XLSX exports", () => {
     await acceptRevision(approved.acceptanceId);
     return { promotion, approved };
   }
+
+  it("keeps planning, approval, XLSX handoff and status import usable without SalesApp", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.reject(new Error("SalesApp must not be required")),
+    );
+    try {
+      const { promotion, approved } = await prepareAcceptedPromotion({
+        code: "OFFLINE-XLSX-001",
+        startDate: "2026-01-01",
+        endDate: "2026-01-31",
+      });
+      const batch = await generateAgencyExport(db, agencyCoordinator, {
+        acceptanceId: approved.acceptanceId,
+        profileKey: "PROMOPILOT_CANONICAL",
+        profileVersion: 1,
+      });
+      const artifact = await downloadAgencyExport(db, agencyCoordinator, batch.id);
+      expect(Buffer.from(artifact.bytes).subarray(0, 2).toString("ascii")).toBe("PK");
+      await confirmAgencyExportUpload(db, agencyCoordinator, batch.id, {
+        expectedStatus: "DOWNLOADED",
+        note: "Ruční potvrzení předání souboru.",
+      });
+      await expect(getAgencyExportBatch(db, agencyCoordinator, batch.id)).resolves.toMatchObject({
+        status: "UPLOAD_CONFIRMED",
+        revisionId: approved.revisionId,
+      });
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet("Statusy").addRows([
+        ["promotion_code", "chain_code", "store_code", "observed_at", "status", "source_record_id"],
+        [promotion.code, "BIL", "00123", "2026-01-12T10:00:00+01:00", "OK", "xlsx-offline-1"],
+      ]);
+      const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+      const preview = await previewStatusImport(
+        db,
+        agencyCoordinator,
+        workspace,
+        bytes,
+        { format: "XLSX", worksheet: "Statusy" },
+        statusMapping,
+      );
+      expect(preview.counts).toMatchObject({ total: 1, errors: 0 });
+      expect(await statusCommit(preview.id)).toMatchObject({ insertedCount: 1 });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 
   it("requires an assigned coordinator and an exact agency-accepted revision, and blocks the unverified profile", async () => {
     const promotion = await createTestPromotion();
