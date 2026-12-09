@@ -101,6 +101,36 @@ describe("bounded status file parser", () => {
       await expect(parseImportFile(await bytes(), { format: "XLSX", worksheet: "Statusy" })).rejects.toThrow("text");
     }
   });
+  it("interprets only mapped Excel dates with explicit precision and offset", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Statusy");
+    sheet.addRows([["id", "when"], ["00123", 46034], ["00456", new Date("2026-01-12T10:30:00Z")]]);
+    const bytes = async () => Buffer.from(await workbook.xlsx.writeBuffer());
+    const options = { format: "XLSX" as const, worksheet: "Statusy" };
+    const context = { observedAtHeader: "when", xlsxTime: { precision: "TIMESTAMP" as const, offset: "+02:00" } };
+    const result = await parseImportFile(await bytes(), options, context);
+    expect(result.rows).toEqual([["00123", "2026-01-12T00:00:00.000+02:00"], ["00456", "2026-01-12T10:30:00.000+02:00"]]);
+    expect(normalizeImportTime(result.rows[1][1], new Date("2026-10-16"))).toMatchObject({ precision: "TIMESTAMP", observedAt: "2026-01-12T08:30:00.000Z", originalTimezone: "+02:00" });
+    await expect(parseImportFile(await bytes(), options, { observedAtHeader: "when" })).rejects.toThrow("explicitní");
+    await expect(parseImportFile(await bytes(), options, { observedAtHeader: "when", xlsxTime: { precision: "DATE" } })).rejects.toThrow("obsahuje čas");
+    sheet.getCell("B3").value = new Date("2026-01-13T00:00:00Z");
+    const date = await parseImportFile(await bytes(), options, { observedAtHeader: "when", xlsxTime: { precision: "DATE" } });
+    expect(date.rows[0][1]).toBe("2026-01-12");
+    expect(normalizeImportTime(date.rows[0][1], new Date("2026-10-16"))).toMatchObject({ precision: "DATE", observedAt: null });
+    sheet.getCell("A2").value = 123;
+    await expect(parseImportFile(await bytes(), options, context)).rejects.toThrow("úvodní nuly");
+    sheet.getCell("A2").value = "00123";
+    sheet.getCell("B2").value = 46034.000000001;
+    sheet.getCell("B2").numFmt = "yyyy-mm-dd";
+    await expect(parseImportFile(await bytes(), options, { observedAtHeader: "when", xlsxTime: { precision: "DATE" } })).rejects.toThrow("obsahuje čas");
+    await expect(parseImportFile(await bytes(), options, context)).rejects.toThrow("milisekundu");
+    sheet.getCell("B2").numFmt = "General";
+    sheet.getCell("B2").value = 60;
+    await expect(parseImportFile(await bytes(), options, context)).rejects.toThrow("rozsah");
+    workbook.properties.date1904 = true;
+    sheet.getCell("B2").value = 1;
+    expect((await parseImportFile(await bytes(), options, context)).rows[0][1]).toBe("1904-01-02T00:00:00.000+02:00");
+  });
   it("rejects malformed archives", async () => {
     await expect(parseImportFile(Buffer.from("PK-invalid"), { format: "XLSX" })).rejects.toThrow("ZIP");
   });
@@ -123,6 +153,11 @@ describe("bounded status file parser", () => {
     expect(normalizeImportTime("2026-02-28", now)).toMatchObject({ observedAt: null, observedDate: "2026-02-28", precision: "DATE" });
     expect(normalizeImportTime("2026-01-01T12:00:00+02:00", now)).toMatchObject({ observedAt: "2026-01-01T10:00:00.000Z", originalTimezone: "+02:00" });
     for (const text of ["0000-01-01", "2026-02-30", "2026-10-17", "2026-10-16T13:00:00Z", "2026-01-01T12:00:00", "2026-01-01T12:00:00.0001Z", "01. 01. 2026", "46000"]) expect(() => normalizeImportTime(text, now)).toThrow();
+  });
+  it("uses the business calendar date across a midnight boundary regardless of workspace timezone", () => {
+    // At this instant Kiritimati is already Jan 2, while Europe/Prague is still Jan 1.
+    expect(normalizeImportTime("2026-01-01T22:30:00Z", new Date("2026-01-02T00:00:00Z")))
+      .toMatchObject({ observedAt: "2026-01-01T22:30:00.000Z", observedDate: "2026-01-01", precision: "TIMESTAMP" });
   });
   it("validates decoded XML relationships and coordinates before loading the workbook", async () => {
     for (const xml of ['<Relationships><Relationship TargetMode="Ex&#116;ernal"/></Relationships>', '<worksheet><sheetData><row r="2147483647"/></sheetData></worksheet>', '<!DOCTYPE x [<!ENTITY ext SYSTEM "file:///etc/hostname">]><x/>']) {

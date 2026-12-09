@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import { parse } from "csv-parse/sync";
 import yauzl from "yauzl";
 import { SaxesParser } from "saxes";
+import { xlsxTimeSchema, type XlsxTime } from "@/lib/status-import-contract";
 
 export const importLimits = { bytes: 5 * 1024 * 1024, rows: 1000, columns: 32, text: 4000, inflated: 20 * 1024 * 1024 };
 export class ImportInputError extends Error {}
@@ -10,8 +11,10 @@ export interface ImportTable {
   headers: string[];
   rows: string[][];
   selection: ImportFileOptions;
+  sourceTimes?: (string | null)[];
 }
-export type ImportFileOptions = { format: "CSV" | "XLSX"; delimiter?: "," | ";" | "\t"; worksheet?: string };
+export type ImportFileOptions = { format: "CSV" | "XLSX"; delimiter?: "," | ";" | "\t"; worksheet?: string; xlsxTime?: XlsxTime };
+type ParseContext = { inspect?: boolean; observedAtHeader?: string; xlsxTime?: XlsxTime };
 
 function fail(message: string): never { throw new ImportInputError(message); }
 
@@ -95,7 +98,7 @@ function checkXml(xml: string, budget: { cells: number; expanded: number; sheetI
   parser.write(xml).close();
 }
 
-async function checkArchive(bytes: Buffer): Promise<void> {
+async function checkArchive(bytes: Buffer): Promise<Map<string, string>> {
   const zip = await new Promise<yauzl.ZipFile>((resolve, reject) => {
     yauzl.fromBuffer(bytes, { lazyEntries: true, autoClose: false, validateEntrySizes: true }, (error, archive) => {
       if (error || !archive) return reject(new ImportInputError("Neplatný ZIP/XLSX."));
@@ -125,6 +128,7 @@ async function checkArchive(bytes: Buffer): Promise<void> {
       zip.readEntry();
     });
     let actualTotal = 0;
+    const xmlFiles = new Map<string, string>();
     const budget = { cells: 0, expanded: 0, sheetIds: new Set<number>() };
     for (const entry of entries) {
       const stream = await new Promise<NodeJS.ReadableStream>((resolve, reject) => zip.openReadStream(entry, (error, readable) => {
@@ -145,8 +149,10 @@ async function checkArchive(bytes: Buffer): Promise<void> {
         try { xml = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)); }
         catch { return fail("Neplatné XML kódování."); }
         checkXml(xml, budget);
+        xmlFiles.set(entry.fileName, xml);
       }
     }
+    return xmlFiles;
   } catch (error) {
     if (error instanceof ImportInputError) throw error;
     fail("Poškozený ZIP/XLSX.");
@@ -166,7 +172,63 @@ function table(rows: string[][], selection: ImportFileOptions, sheets: string[] 
   return { sheets, headers, rows: rows.slice(1), selection };
 }
 
-export async function parseImportFile(bytes: Buffer, options: ImportFileOptions): Promise<ImportTable> {
+function numericCells(files: Map<string, string>, sheetName: string): Map<string, number> {
+  let relation = "";
+  let matches = 0;
+  const book = new SaxesParser({ xmlns: true });
+  book.on("opentag", (tag) => {
+    if (tag.local === "sheet" && tag.attributes.name?.value === sheetName) { matches++; relation = tag.attributes["r:id"]?.value ?? ""; }
+  });
+  book.write(files.get("xl/workbook.xml") ?? "").close();
+  if (matches !== 1 || !relation) fail("List XLSX není jednoznačný.");
+  let target = "";
+  matches = 0;
+  const rels = new SaxesParser({ xmlns: true });
+  rels.on("opentag", (tag) => {
+    if (tag.local === "Relationship" && tag.attributes.Id?.value === relation) { matches++; target = tag.attributes.Target?.value ?? ""; }
+  });
+  rels.write(files.get("xl/_rels/workbook.xml.rels") ?? "").close();
+  const sheet = files.get(`xl/${target.replace(/^(\s|\/xl\/)+/, "")}`);
+  if (matches !== 1 || !target || !sheet) fail("Nelze ověřit původní hodnoty vybraného listu XLSX.");
+  const cells = new Map<string, number>();
+  const parser = new SaxesParser({ xmlns: true });
+  let address = "", type = "", inValue = false, raw = "";
+  parser.on("opentag", (tag) => {
+    if (tag.local === "c") { address = tag.attributes.r?.value ?? ""; type = tag.attributes.t?.value ?? "n"; raw = ""; }
+    if (tag.local === "v" && address) inValue = true;
+  });
+  parser.on("text", (text) => { if (inValue) raw += text; });
+  parser.on("closetag", (tag) => {
+    if (tag.local === "v") inValue = false;
+    if (tag.local === "c" && address && type === "n") {
+      if (cells.has(address)) fail("Duplicitní souřadnice buňky XLSX.");
+      cells.set(address, raw.trim() ? Number(raw) : NaN);
+    }
+  });
+  parser.write(sheet).close();
+  return cells;
+}
+
+function excelTime(value: number, date1904: boolean, choice: XlsxTime): string {
+  // Excel's fictitious 1900-02-29 and earlier 1900-system dates are not accepted.
+  if (!Number.isFinite(value) || value < (date1904 ? 0 : 61)) fail("Excelové datum je mimo podporovaný rozsah.");
+  if (choice.precision === "DATE" && !Number.isInteger(value)) fail("Excelová hodnota obsahuje čas; nelze ji použít jako pouhé datum.");
+  const exactMillis = (value - (date1904 ? 24107 : 25569)) * 86400000;
+  const millis = Math.round(exactMillis);
+  // Allow only floating-point representation error, not actual sub-millisecond precision.
+  if (Math.abs(exactMillis - millis) > Math.max(0.0001, Math.abs(value) * Number.EPSILON * 86400000 * 2)) fail("Excelový čas má nepodporovanou přesnost pod milisekundu.");
+  const date = new Date(millis);
+  if (!Number.isFinite(millis) || !Number.isFinite(date.getTime())) fail("Neplatná excelová datová hodnota.");
+  const iso = date.toISOString();
+  if (!/^(?!0000)\d{4}-/.test(iso)) fail("Excelové datum je mimo podporovaný rozsah.");
+  if (choice.precision === "DATE") {
+    if (iso.slice(11) !== "00:00:00.000Z") fail("Excelová hodnota obsahuje čas; nelze ji použít jako pouhé datum.");
+    return iso.slice(0, 10);
+  }
+  return `${iso.slice(0, -1)}${choice.offset}`;
+}
+
+export async function parseImportFile(bytes: Buffer, options: ImportFileOptions, context: ParseContext = {}): Promise<ImportTable> {
   if (!bytes.length || bytes.length > importLimits.bytes) fail("Limit souboru je 5 MiB.");
   if (options.format === "CSV") {
     let text: string;
@@ -191,7 +253,7 @@ export async function parseImportFile(bytes: Buffer, options: ImportFileOptions)
     if (results.length !== 1) fail(results.length > 1 ? "Nejednoznačný oddělovač; vyberte jej výslovně." : lastError);
     return results[0];
   }
-  await checkArchive(bytes);
+  const files = await checkArchive(bytes);
   const workbook = new ExcelJS.Workbook();
   try { await workbook.xlsx.load(Uint8Array.from(bytes).buffer); }
   catch { return fail("Neplatný XLSX."); }
@@ -201,15 +263,32 @@ export async function parseImportFile(bytes: Buffer, options: ImportFileOptions)
   if (!worksheet) fail("Vyberte existující list XLSX.");
   if (worksheet.rowCount > importLimits.rows + 1 || worksheet.columnCount > importLimits.columns) fail("List překračuje limit 1 000 řádků nebo 32 sloupců.");
   const rows: string[][] = [];
+  const sourceTimes: (string | null)[] = [];
+  const choice = context.xlsxTime === undefined ? undefined : xlsxTimeSchema.safeParse(context.xlsxTime);
+  if (choice && !choice.success) fail("Neplatná volba interpretace excelového času nebo offsetu.");
+  const rawCells = choice?.success ? numericCells(files, options.worksheet) : undefined;
+  let observedColumn = -1;
   for (let rowIndex = 1; rowIndex <= worksheet.rowCount; rowIndex++) {
     const row: string[] = [];
+    let sourceTime: string | null = null;
     for (let column = 1; column <= worksheet.columnCount; column++) {
       const value = worksheet.getCell(rowIndex, column).value;
       if (value === null || value === undefined) row.push("");
       else if (typeof value === "string") row.push(value);
+      else if (rowIndex > 1 && (typeof value === "number" || value instanceof Date)) {
+        if (context.inspect) row.push("");
+        else if (column === observedColumn && choice?.success) {
+          const raw = rawCells?.get(worksheet.getCell(rowIndex, column).address);
+          if (raw === undefined) fail("Nelze ověřit původní excelovou hodnotu.");
+          row.push(excelTime(raw, !!workbook.properties.date1904, choice.data));
+          sourceTime = `XLSX serial ${raw} (${workbook.properties.date1904 ? "1904" : "1900"})`;
+        }
+        else fail(`Řádek ${rowIndex}, sloupec ${column}: použijte text; excelové datum je možné pouze v mapovaném observed_at s explicitní volbou. Čísla mohou ztratit úvodní nuly.`);
+      }
       else fail(`Řádek ${rowIndex}, sloupec ${column}: použijte text; čísla mohou ztratit úvodní nuly. Datum zadejte jako ISO text, ne excelové datum. Formule a objekty nejsou podporovány.`);
     }
-    if (row.some((value) => value !== "")) rows.push(row);
+    if (rowIndex === 1 && context.observedAtHeader) observedColumn = row.findIndex((value) => value.trim() === context.observedAtHeader) + 1;
+    if (row.some((value) => value !== "")) { rows.push(row); if (rowIndex > 1) sourceTimes.push(sourceTime); }
   }
-  return table(rows, { format: "XLSX", worksheet: options.worksheet }, sheets);
+  return { ...table(rows, { format: "XLSX", worksheet: options.worksheet, ...(choice?.success ? { xlsxTime: choice.data } : {}) }, sheets), ...(choice?.success ? { sourceTimes } : {}) };
 }

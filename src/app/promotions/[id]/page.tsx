@@ -11,6 +11,9 @@ import { listStorePanels } from "@/lib/store-panel-service";
 import { PromotionForm, type PromotionFormPanel } from "@/app/promotions/promotion-form";
 import { ApprovalWorkflowPanel } from "@/app/promotions/[id]/approval-workflow-panel";
 import { CancellationCommand } from "@/app/promotions/[id]/cancellation-command";
+import { getRealizationSummary } from "@/lib/realization-service";
+import { RealizationSummary } from "@/app/promotions/[id]/realization-summary";
+import { Attachments } from "@/app/promotions/[id]/attachments";
 
 export default async function PromotionDetailPage({
   params,
@@ -25,6 +28,8 @@ export default async function PromotionDetailPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const promotion = await getPromotion(database, session.user.id, id);
   if (!promotion) notFound();
+  const realization = await getRealizationSummary(database, session.user.id, id);
+  if (!realization) notFound();
   const canEdit = promotion.workspaceRole === "requester" || promotion.workspaceRole === "client_admin";
   const [approval, approvalPolicy] = await Promise.all([
     getPromotionApprovalOverview(database, session.user.id, id),
@@ -201,6 +206,19 @@ export default async function PromotionDetailPage({
           )}
           {promotion.acceptedChangeReason && <p>Důvod účinného požadavku: {promotion.acceptedChangeReason}</p>}
         </section>
+        <RealizationSummary summary={realization} />
+        <Attachments
+          key={promotion.revisionId}
+          promotionId={promotion.id}
+          currentRevisionId={promotion.revisionId}
+          revisions={Array.from(new Map([
+            [promotion.revisionId, { id: promotion.revisionId, revisionNo: promotion.revisionNo }],
+            ...(promotion.acceptedRevisionId && promotion.acceptedRevisionNo !== null
+              ? [[promotion.acceptedRevisionId, { id: promotion.acceptedRevisionId, revisionNo: promotion.acceptedRevisionNo }] as const] : []),
+            ...revisionHistory.revisions.map((revision) => [revision.id, { id: revision.id, revisionNo: revision.revisionNo }] as const),
+          ]).values())}
+          editable={canEdit && !currentApproval && !approvalPending && !currentAgencyOpen && promotion.revisionOperation !== "CANCEL"}
+        />
         <ApprovalWorkflowPanel
           key={promotion.revisionId}
           promotionId={promotion.id}

@@ -2,22 +2,22 @@
 
 ## Status
 
-This is the implementation contract for the first release. Product requirements are in `docs/ai/PROJECT.md` (version 1.2, 12 October 2026). No separate `PromoPilot-Zadani-pro-AI-agenty.md` or `AGENTS.md` exists in the repository; the available agent profiles are under `.github/agents/`.
+This is the implementation contract for the first release. Product requirements are in `docs/ai/PROJECT.md` (version 1.2, 12 October 2026). No separate `PromoPilot-Zadani-pro-AI-agenty.md` or repository `AGENTS.md` exists; agent profiles are under `.github/agents/`.
 
-The repository contains instructions and planning material only; there is no existing application stack to preserve. SalesApp endpoints, production Excel compatibility, production hosting, retention policy, and SSO provider are unconfirmed. No public or production deployment is authorized.
+The repository now contains a runnable Next.js 16.5.1 / React 19.3.0 application with PostgreSQL 17 in Docker Compose. Local Docker 29.5.3, the Chromium login screen, and a seeded login-to-dashboard flow were verified against an isolated synthetic database. The application is still under development; see `docs/ACCEPTANCE.md` for the evidence and remaining gaps. SalesApp endpoints, production Excel compatibility, production hosting, retention policy, and SSO provider are unconfirmed. No public or production deployment is authorized.
 
 ## Architecture Decisions
 
 | ADR | Decision | Reason and consequence |
 |---|---|---|
-| ADR-001 | Build a TypeScript modular monolith: React UI and server API in one Next.js application, PostgreSQL, Docker Compose for local services. | There is no existing runtime to preserve. One deployable keeps the first release operable without cloud accounts or service orchestration. PostgreSQL remains the source of truth. |
+| ADR-001 | Use a TypeScript modular monolith: React UI and server API in one Next.js application, PostgreSQL, Docker Compose for local services. | One deployable keeps the first release operable without cloud accounts or service orchestration. PostgreSQL remains the source of truth. |
 | ADR-002 | Use relational tables for tenant ownership, membership, workflow, and history; versioned JSON snapshots only for immutable revision/questionnaire payloads. | Relational constraints protect tenant boundaries and stable references. Snapshot schema versions preserve historical meaning. |
 | ADR-003 | Use opaque internal UUIDs, workspace-scoped business codes, and server-side authorization on every read, command, and file transfer. | User-supplied workspace IDs never grant access; foreign-tenant relationships must be rejected. |
 | ADR-004 | Keep approval and agency acceptance as separate state machines attached to an immutable revision. | A downloaded export is not an upload confirmation, and an accepted old revision remains effective while a change is pending. |
 | ADR-005 | Ship a canonical PromoPilot export profile and a visibly unverified `Referenční promoplán — neověřený` profile. | The target importer has not confirmed its workbook contract. Unsupported UPDATE/CANCEL operations are blocked rather than guessed. |
 | ADR-006 | Import only canonical status observations; retain append-only provenance and corrections. Do not add AI runtime, forecasts, or AI UI. | Standalone operation and future analytical traceability are required; SalesApp and AI remain optional future capabilities. |
 
-Authentication will use a maintained authentication library and an explicitly configured local-capable provider; no custom cryptography or cloud-only identity dependency is allowed. The exact provider and production hosting are unresolved until runtime/package verification. Secrets stay outside source control and database plaintext.
+Authentication uses NextAuth 4.24.15 Credentials with bcryptjs for local-capable login; the seeded login flow is covered by the opt-in browser smoke test. Production SSO/provider and hosting remain unresolved. Secrets stay outside source control and database plaintext.
 
 ## Backlog and Stage Gates
 
@@ -44,6 +44,9 @@ erDiagram
   ORGANIZATION ||--o{ CLIENT_WORKSPACE : owns
   CLIENT_WORKSPACE ||--o{ MEMBERSHIP : contains
   USER ||--o{ MEMBERSHIP : joins
+  MEMBERSHIP ||--o{ MEMBERSHIP_CHAIN_SCOPE : grants
+  CHAIN ||--o{ MEMBERSHIP_CHAIN_SCOPE : limits
+  MEMBERSHIP ||--o{ MEMBERSHIP_SCOPE_AUDIT : changes
   CLIENT_WORKSPACE ||--o{ CHAIN : configures
   CLIENT_WORKSPACE ||--o{ DIVISION : configures
   CLIENT_WORKSPACE ||--o{ STORE : contains
@@ -83,6 +86,8 @@ Approval policy versions, route, scope, and approvers are frozen when a request 
 
 Operational fields for the future AI data foundation are optional and versioned: promotion mechanic(s), objective, brand/category/product references, display/POS requirements, planned install date, check frequency, service scope/priority, store format/region/serviceability history, multi-valued reason codes plus raw reason text, source/provenance, and transparent data-quality flags. SalesFact, CostFact, CalendarContext, PredictionRun, Recommendation, and AnalysisRun remain documented future contracts only.
 
+See [AI_DATA_MODEL.md](./AI_DATA_MODEL.md) for the analytical ER model, field semantics, provenance/time contract, migration inventory, and deferred-only datasets/entities. It does not imply AI runtime or analytical imports exist.
+
 ## State Transitions
 
 Client revision workflow:
@@ -113,6 +118,18 @@ Promotion activity `UPCOMING/ACTIVE/ENDED` is derived from inclusive local dates
 
 All object lookup, list/search, revision mutation, export generation/download, import preview/commit, attachment download, comments, and notifications are authorized server-side. Delegation is valid only during its interval and retains both actor and represented approver. Scope is workspace plus optional division and chain. Unknown, missing, and cross-tenant IDs return non-disclosing errors.
 
+### Membership chain scope and revision attachments — bounded first iteration
+
+Memberships have an explicit `WORKSPACE` or `CHAINS` attachment-access mode. Migration 017 preserves existing memberships as `WORKSPACE` and changes the database default for new memberships to `CHAINS`, which denies attachment access until at least one chain is explicitly assigned. The client-admin API `GET/PUT /workspaces/{workspaceId}/members/{memberUserId}/scope` manages this allowlist; every actual change records immutable before/after scope snapshots and the actor in `membership_scope_audit`. Chain IDs are checked against the selected workspace in one transaction while actor and target memberships are locked together in stable ID order. Reads use a repeatable-read transaction so the mode and allowlist come from one snapshot. Migration 018 prevents a scoped chain from being deleted until its assignment has been explicitly removed and audited.
+
+The chain decision uses the immutable `promotion_revision_stores` snapshot, not mutable approval-policy chains or the current store catalogue. `CHAINS` access requires a non-empty snapshot and every chain in that revision to be allowed. Empty and mixed-chain snapshots are denied in `CHAINS` mode; `WORKSPACE` mode intentionally has no chain restriction. This implementation scopes attachment operations only: divisions do not yet exist in the schema, and general promotion/detail/search/export/import authorization has not been upgraded to per-member scope. Do not treat this slice as full AC01/AC07 completion.
+
+Only PNG/JPEG are implemented, at most 5 MiB per file and 10 links per revision. PDF, SVG, Office, ZIP and all other formats are deferred and rejected. The server checks extension, MIME and signatures/structure (PNG chunk CRCs; JPEG markers), not full decoding or malware scanning. Sanitized ASCII filenames, SHA-256, metadata and original bytes are stored in PostgreSQL `BYTEA`, never public/static storage; remote fetching is not performed. Download is always `attachment`, `nosniff`, `private, no-store`. Attachment bytes are not exported or obtained from SalesApp.
+
+Client attachment reads require membership scope; writes additionally require requester/client_admin and the exact current unsubmitted draft, checked again under promotion and membership row locks. Agency read is separate and requires a live coordinator membership and exact workspace assignment plus APPROVED and ACCEPTED for the revision currently referenced by `accepted_revision_id`. Agency users cannot write. Client members can read historical linked revisions. Migration 016 protects immutable artifacts and composite workspace/promotion/revision links; the link trigger rejects writes to submitted or non-current revisions and serializes the limit. On current-revision advance it copies references, not bytes, from the previous revision (for cancellation, from the accepted revision). The links are frozen on submit; the existing revision content hash does not include them. Removing a draft link leaves its immutable artifact in storage; retention and orphan cleanup remain deferred.
+
+Migrations 016–018 are registered in the explicit `scripts/migrate.ts` list; PGlite verifies migrations 001–018 and repeat-run behavior. Applying them to a local database requires a verified isolated target and backup. Rolling back 017–018 removes scope assignments and audit history and restores workspace-wide defaults; coordinate this with the migration record and a tested backup/restore plan. Rolling back 016 irreversibly discards attachment data and links.
+
 ## API Contract
 
 Base path: `/api/v1`. JSON commands are validated server-side; list endpoints are paginated and scoped. Mutations of a draft revision require `If-Match`/expected version. Stale revision writes return `409 REVISION_CONFLICT` with current version metadata. Import commit and upload acknowledgement accept an idempotency key. GET requests have no side effects. Private files are streamed only after authorization; never return permanent public URLs.
@@ -120,9 +137,13 @@ Base path: `/api/v1`. JSON commands are validated server-side; list endpoints ar
 | Resource | Read | Commands |
 |---|---|---|
 | `/workspaces`, `/memberships` | Current user's accessible workspaces and membership scopes. | Administration only; tenant identity comes from session, not client payload. |
+| `/workspaces/{workspaceId}/members/{memberUserId}/scope` | Client admin reads one membership's attachment scope. | GET/PUT `WORKSPACE` or explicit `CHAINS` allowlist; changes are transactional and audited. |
 | `/chains`, `/divisions`, `/stores`, `/panels`, `/products` | Scoped, paginated reference data. | Create/update/import and panel revisions; published promotion snapshots are unaffected. |
 | `/promotions`, `/promotions/{id}` | Scoped list/detail and effective revision including its frozen panel/store and questionnaire snapshots. | Create accepts optional `panelRevisionId` plus explicit `acknowledgeUnserviceable`; questionnaire selection resolves explicit version/`NONE` or effective type mapping and copies the exact version into the promotion revision. Create, copy, archive; draft revisions are separate resources. |
 | `/promotions/{id}/revisions` | Revision history and authorized diff. | Create/edit draft with expected version; `submit`, `request-change`, `request-cancel`. |
+| `/promotions/{id}/revisions/{revisionId}/attachments` | Client workspace member lists at most 10 links. | POST raw file bytes with `Content-Type: image/png` or `image/jpeg` and percent-encoded `X-Filename`; DELETE `/{attachmentId}` removes only a current editable draft link. POST is not idempotent: a retry after an unknown result may create another link; repeated DELETE returns 404. |
+| `/attachments/{attachmentId}` | Client member downloads a linked artifact by opaque ID. | GET only; authorized anew for each download. |
+| `/agency/promotions/{id}/revisions/{revisionId}/attachments`, `/agency/attachments/{attachmentId}` | Assigned coordinator lists/downloads only the exact current accepted revision. | GET only; no agency edit and no permanent URL. Agency access is API-only in this iteration. |
 | `/approval-requests/{id}` | Frozen route and decisions. | `approve`, `return`, `reject`, only by eligible actor. |
 | `/agency-decisions/{id}` | Agency state for an authorized exact revision. | `receive`, `request-information`, `accept`, `decline`. |
 | `/questionnaires`, `/questionnaires/{id}/versions` | Workspace templates plus shared templates, versions and current type mappings. | Create scoped template, create/edit draft version, validate, publish, and create a new draft from a published version. |

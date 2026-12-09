@@ -4,8 +4,8 @@ import { PGlite } from "@electric-sql/pglite";
 import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Queryable } from "@/lib/db-types";
-import { applyMigrations } from "../scripts/migrate";
-import { commitStatusImport, getStatusImport, ImportConflictError, ImportForbiddenError, inspectStatusImport, listImportWorkspaces, listStatusObservations, previewStatusImport } from "@/lib/status-import-service";
+import { applyMigrations, migrationNames } from "../scripts/migrate";
+import { commitStatusImport, getStatusImport, ImportConflictError, ImportForbiddenError, inspectStatusImport, listImportProfiles, saveImportProfile, listImportWorkspaces, listStatusObservations, previewStatusImport } from "@/lib/status-import-service";
 import type { ImportMapping } from "@/lib/status-import-contract";
 import { createChain, createStore, storeInputSchema, WorkspaceForbiddenError } from "@/lib/reference-data-service";
 import { createStorePanel, StorePanelForbiddenError } from "@/lib/store-panel-service";
@@ -71,8 +71,8 @@ const statusCsv = (rows: string[]) => Buffer.from("promotion_code;chain_code;sto
 const statusPreview = (rows: string[], mapping = statusMapping) => previewStatusImport(db, agencyCoordinator, workspace, statusCsv(rows), { format: "CSV", delimiter: ";" }, mapping);
 const statusCommit = (id: string, acknowledgement?: string) => commitStatusImport(db, agencyCoordinator, id, { expectedVersion: 1, idempotencyKey: randomUUID(), mode: "ATOMIC", ...(acknowledgement ? { acknowledgement } : {}) });
 
-async function prepareStatusPromotion() {
-  const promotion = await createTestPromotion({ code: "IMPORT-001", startDate: "2026-01-01", endDate: "2026-01-31" });
+async function prepareStatusPromotion(code = "IMPORT-001") {
+  const promotion = await createTestPromotion({ code, startDate: "2026-01-01", endDate: "2026-01-31" });
   await configurePolicy([{ decisionMode: "ANY", approverUserIds: [approverA] }]);
   const approved = await approvePromotion(promotion.id);
   await assignAgencyCoordinator(db, agencyAdmin, { workspaceSlug: "approval-client-a", email: "agency-coordinator@example.test" });
@@ -82,6 +82,157 @@ async function prepareStatusPromotion() {
 }
 
 describe("atomic append-only status import", () => {
+  it("persists Excel time settings in profile and batch and commits the frozen interpretation", async () => {
+    await prepareStatusPromotion();
+    const mapping = { ...statusMapping, xlsxTime: { precision: "TIMESTAMP" as const, offset: "+02:00" } };
+    const profile = await saveImportProfile(db, agencyCoordinator, workspace, { name: "Excel", mapping, fileSelection: { format: "XLSX", worksheet: "Statusy" } });
+    expect((await listImportProfiles(db, agencyCoordinator, workspace)).profiles[0].mapping.xlsxTime).toEqual(mapping.xlsxTime);
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Statusy");
+    sheet.addRows([["promotion_code", "chain_code", "store_code", "observed_at", "status", "source_record_id"], ["IMPORT-001", "BIL", "00123", new Date("2026-01-12T10:30:00Z"), "OK", "excel-time"]]);
+    const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+    const options = { format: "XLSX" as const, worksheet: "Statusy" };
+    const inspected = await inspectStatusImport(db, agencyCoordinator, workspace, bytes, options);
+    expect(inspected.headers).toContain("observed_at");
+    const preview = await previewStatusImport(db, agencyCoordinator, workspace, bytes, options, profile.mapping);
+    expect(preview.fileSelection.xlsxTime).toEqual(mapping.xlsxTime);
+    expect(preview.rows[0].normalized).toMatchObject({ precision: "TIMESTAMP", observedAt: "2026-01-12T08:30:00.000Z", originalTimezone: "+02:00", storeCode: "00123", originalTime: expect.stringMatching(/^XLSX serial .* \(1900\)$/) });
+    expect((await getStatusImport(db, agencyCoordinator, preview.id)).fileSelection.xlsxTime).toEqual(mapping.xlsxTime);
+    expect(await statusCommit(preview.id)).toMatchObject({ insertedCount: 1 });
+    await expect(previewStatusImport(db, agencyCoordinator, workspace, bytes, options, { ...mapping, xlsxTime: { precision: "TIMESTAMP" } })).rejects.toThrow("Neplatné mapování");
+    sheet.getCell("C2").value = 123;
+    await expect(previewStatusImport(db, agencyCoordinator, workspace, Buffer.from(await workbook.xlsx.writeBuffer()), options, mapping)).rejects.toThrow("úvodní nuly");
+  });
+  it("scopes profiles, prevents stale and duplicate writes, and leaves batch snapshots untouched", async () => {
+    expect(migrationNames).toContain("014_status_observation_corrections.sql");
+    expect(migrationNames).toContain("015_status_import_profiles.sql");
+    expect(migrationNames).toContain("016_revision_attachments.sql");
+    await prepareStatusPromotion();
+    const input = { name: "Profil", mapping: statusMapping, fileSelection: { format: "CSV", delimiter: ";" } };
+    const profile = await saveImportProfile(db, agencyCoordinator, workspace, input);
+    expect((await listImportProfiles(db, agencyCoordinator, workspace)).profiles).toEqual([profile]);
+    const batch = await statusPreview(["IMPORT-001;BIL;00123;2026-01-12;OK;profile-row"], profile.mapping);
+    const changed = await saveImportProfile(db, agencyCoordinator, workspace, { ...input, mapping: { ...statusMapping, statuses: { OK: "ISSUE" } }, expectedVersion: 1 }, profile.id);
+    expect(changed.version).toBe(2);
+    await expect(saveImportProfile(db, agencyCoordinator, workspace, { ...input, expectedVersion: 1 }, profile.id)).rejects.toBeInstanceOf(ImportConflictError);
+    await expect(saveImportProfile(db, agencyCoordinator, workspace, input)).rejects.toBeInstanceOf(ImportConflictError);
+    expect((await listImportProfiles(db, agencyCoordinator, workspace)).profiles[0]).toEqual(changed);
+    expect((await getStatusImport(db, agencyCoordinator, batch.id)).mapping).toEqual(statusMapping);
+    for (const [user, scope] of [[agencyCoordinator, foreignWorkspace], [unassignedCoordinator, workspace], [reader, workspace]] as const) {
+      await expect(listImportProfiles(db, user, scope)).rejects.toBeInstanceOf(ImportForbiddenError);
+      await expect(saveImportProfile(db, user, scope, input)).rejects.toBeInstanceOf(ImportForbiddenError);
+      await expect(saveImportProfile(db, user, scope, { ...input, expectedVersion: 2 }, profile.id)).rejects.toBeInstanceOf(ImportForbiddenError);
+    }
+    await assignAgencyCoordinator(db, agencyAdmin, { workspaceSlug: "approval-client-b", email: "agency-coordinator@example.test" });
+    await expect(saveImportProfile(db, agencyCoordinator, foreignWorkspace, { ...input, expectedVersion: 2 }, profile.id)).rejects.toBeInstanceOf(ImportConflictError);
+    expect((await listImportProfiles(db, agencyCoordinator, foreignWorkspace)).profiles).toEqual([]);
+    await expect(saveImportProfile(db, agencyCoordinator, workspace, { ...input, mapping: { ...statusMapping, correction: { expectedObservationId: randomUUID(), reason: "Důvod opravy pozorování" } } })).rejects.toThrow();
+    await expect(saveImportProfile(db, agencyCoordinator, workspace, { ...input, fileSelection: { format: "XLSX" } })).rejects.toThrow();
+    await engine.query("DELETE FROM agency_workspace_assignments WHERE coordinator_user_id = $1 AND workspace_id = $2", [agencyCoordinator, workspace]);
+    await expect(listImportProfiles(db, agencyCoordinator, workspace)).rejects.toBeInstanceOf(ImportForbiddenError);
+    await expect(saveImportProfile(db, agencyCoordinator, workspace, { ...input, expectedVersion: 2 }, profile.id)).rejects.toBeInstanceOf(ImportForbiddenError);
+  });
+  it("appends an audited correction, preserves lineage and replays even after a later correction", async () => {
+    await prepareStatusPromotion();
+    const original = "IMPORT-001;BIL;00123;2026-01-12;OK;record-1";
+    await statusCommit((await statusPreview([original])).id);
+    const old = (await listStatusObservations(db, agencyCoordinator, workspace)).observations[0];
+    const oldId = old.id!;
+    const mapping = { ...statusMapping, correction: { expectedObservationId: oldId, reason: "Oprava chybného statusu." } };
+    const corrected = original.replace(";OK;", ";ISSUE;");
+    const preview = await statusPreview([corrected], mapping);
+    expect(preview.rows[0]).toMatchObject({ correctionOf: oldId, errors: [], duplicate: false });
+    const command = { expectedVersion: 1, idempotencyKey: randomUUID(), mode: "ATOMIC" as const };
+    expect(await commitStatusImport(db, agencyCoordinator, preview.id, command)).toMatchObject({ insertedCount: 1 });
+    expect(await commitStatusImport(db, agencyCoordinator, preview.id, command)).toMatchObject({ insertedCount: 1 });
+    let history = (await listStatusObservations(db, agencyCoordinator, workspace, 1, true)).observations;
+    expect(history).toHaveLength(2);
+    const first = history.find((item) => item.id === oldId)!;
+    const second = history.find((item) => item.correctionOf === oldId)!;
+    const secondId = second.id!;
+    expect(first).toMatchObject({ status: "OK", superseded: true, correctedBy: second.id });
+    expect(second).toMatchObject({ status: "ISSUE", correctionReason: mapping.correction.reason, committedBy: agencyCoordinator, superseded: false });
+    expect(second.importedAt!.getTime()).toBeGreaterThanOrEqual(first.importedAt!.getTime());
+    expect((await listStatusObservations(db, agencyCoordinator, workspace)).observations).toMatchObject([{ id: secondId, status: "ISSUE" }]);
+    const nextMapping = { ...statusMapping, correction: { expectedObservationId: secondId, reason: "Další zdokumentovaná oprava." } };
+    await statusCommit((await statusPreview([original], nextMapping)).id);
+    history = (await listStatusObservations(db, agencyCoordinator, workspace, 1, true)).observations;
+    expect(history).toHaveLength(3);
+    expect((await listStatusObservations(db, agencyCoordinator, workspace)).observations).toMatchObject([{ status: "OK", correctionOf: secondId }]);
+    const replay = await statusPreview([corrected], mapping);
+    expect(replay.counts).toMatchObject({ errors: 0, duplicates: 1 });
+    expect(await statusCommit(replay.id)).toMatchObject({ insertedCount: 0, duplicateCount: 1 });
+    await expect(engine.query("UPDATE status_observations SET correction_reason = 'changed' WHERE id = $1", [secondId])).rejects.toThrow("append-only");
+  });
+
+  it("rejects stale, conflicting and ambiguous corrections atomically", async () => {
+    await prepareStatusPromotion();
+    const original = "IMPORT-001;BIL;00123;2026-01-12T10:00:00Z;OK;record-2";
+    await statusCommit((await statusPreview([original])).id);
+    const old = (await listStatusObservations(db, agencyCoordinator, workspace)).observations[0];
+    const mapping = { ...statusMapping, correction: { expectedObservationId: old.id!, reason: "Oprava chybného statusu." } };
+    const issue = original.replace(";OK;", ";ISSUE;");
+    const unknown = original.replace(";OK;", ";UNKNOWN;");
+    const stale = await statusPreview([unknown], mapping);
+    expect((await statusPreview([original], mapping)).rows[0].errors.join()).toContain("nemění obsah");
+    expect((await statusPreview([issue.replace("record-2", "")], mapping)).rows[0].errors.join()).toContain("ID záznamu zdroje");
+    await statusCommit((await statusPreview([issue], mapping)).id);
+    expect((await statusPreview([original])).rows[0].errors.join()).toContain("opravu");
+    await expect(statusCommit(stale.id)).rejects.toBeInstanceOf(ImportConflictError);
+    expect((await statusPreview([unknown], mapping)).rows[0].errors.join()).toContain("zastaralá");
+    const alteredReason = { ...mapping, correction: { ...mapping.correction, reason: "Jiné zdůvodnění opravy." } };
+    expect((await statusPreview([issue], alteredReason)).rows[0].errors.join()).toContain("konfliktní");
+    await expect(statusPreview([issue, issue], mapping)).rejects.toThrow("právě jeden");
+    const current = (await listStatusObservations(db, agencyCoordinator, workspace)).observations[0];
+    const other = "IMPORT-001;BIL;00123;2026-01-13T10:00:00Z;OK;other";
+    await statusCommit((await statusPreview([other])).id);
+    const conflicting = issue.replace("2026-01-12", "2026-01-13");
+    const result = await statusPreview([conflicting], { ...mapping, correction: { ...mapping.correction, expectedObservationId: current.id! } });
+    expect(result.rows[0].errors.join()).toContain("rozporné");
+    await expect(statusCommit(result.id)).rejects.toThrow("žádný řádek");
+    expect((await listStatusObservations(db, agencyCoordinator, workspace, 1, true)).observations).toHaveLength(3);
+  });
+
+  it("enforces correction workspace, source and record ownership and authorization", async () => {
+    await prepareStatusPromotion();
+    const original = "IMPORT-001;BIL;00123;2026-01-12;OK;record-3";
+    await statusCommit((await statusPreview([original])).id);
+    const old = (await listStatusObservations(db, agencyCoordinator, workspace)).observations[0];
+    const mapping = { ...statusMapping, correction: { expectedObservationId: old.id!, reason: "Oprava chybného statusu." } };
+    const issue = original.replace(";OK;", ";ISSUE;");
+    for (const [row, map] of [[issue.replace("record-3", "record-4"), mapping], [issue, { ...mapping, sourceSystem: "other" }]] as const) {
+      expect((await statusPreview([row], map)).rows[0].errors.join()).toContain("neodpovídá");
+    }
+    await expect(previewStatusImport(db, unassignedCoordinator, workspace, statusCsv([issue]), { format: "CSV" }, mapping)).rejects.toBeInstanceOf(ImportForbiddenError);
+    await expect(previewStatusImport(db, agencyCoordinator, foreignWorkspace, statusCsv([issue]), { format: "CSV" }, mapping)).rejects.toBeInstanceOf(ImportForbiddenError);
+    const preview = await statusPreview([issue], mapping);
+    await expect(commitStatusImport(db, unassignedCoordinator, preview.id, { expectedVersion: 1, idempotencyKey: randomUUID(), mode: "ATOMIC" })).rejects.toBeInstanceOf(ImportForbiddenError);
+    await expect(engine.query(
+      `INSERT INTO status_observations
+       (workspace_id,promotion_id,revision_id,store_id,batch_id,row_no,source_system,source_record_id,content_hash,dedup_key,
+        source_status,status,observed_at,observed_date,time_precision,original_time,original_timezone,revision_known,received_at,correction_of,correction_reason)
+       SELECT o.workspace_id,o.promotion_id,o.revision_id,o.store_id,$2,2,o.source_system,'other-record',o.content_hash,'id:other-record',
+        o.source_status,o.status,o.observed_at,o.observed_date,o.time_precision,o.original_time,o.original_timezone,o.revision_known,b.received_at,o.id,'Pokus o cizí záznam'
+       FROM status_observations o JOIN status_import_batches b ON b.id = $2 WHERE o.id = $1`, [old.id!, preview.id],
+    )).rejects.toMatchObject({ code: "23503" });
+    expect((await listStatusObservations(db, agencyCoordinator, workspace, 1, true)).observations).toHaveLength(1);
+  });
+
+  it("uses observation time after correction and ignores superseded statuses when checking new records", async () => {
+    await prepareStatusPromotion();
+    const original = "IMPORT-001;BIL;00123;2026-01-12T10:00:00Z;OK;record-5";
+    await statusCommit((await statusPreview([original])).id);
+    const old = (await listStatusObservations(db, agencyCoordinator, workspace)).observations[0];
+    await statusCommit((await statusPreview(["IMPORT-001;BIL;00123;2026-01-14T10:00:00Z;OK;newer"])).id);
+    const mapping = { ...statusMapping, correction: { expectedObservationId: old.id!, reason: "Oprava chybného statusu." } };
+    await statusCommit((await statusPreview([original.replace(";OK;", ";ISSUE;")], mapping)).id);
+    expect((await listStatusObservations(db, agencyCoordinator, workspace)).observations).toMatchObject([{ sourceRecordId: "newer", status: "OK" }]);
+    const sameAsCorrected = await statusPreview(["IMPORT-001;BIL;00123;2026-01-12T10:00:00Z;ISSUE;new-source"]);
+    expect(sameAsCorrected.counts.errors).toBe(0);
+    const conflictsWithCorrected = await statusPreview(["IMPORT-001;BIL;00123;2026-01-12T10:00:00Z;OK;conflict"]);
+    expect(conflictsWithCorrected.rows[0].errors.join()).toContain("rozporné");
+  });
+
   it("projects reason and safe evidence in latest/history and rejects unsafe evidence at preview", async () => {
     await prepareStatusPromotion();
     const columns = { ...statusMapping.columns, reason_code: "reason_code", reason_text: "reason_text", evidence_url: "evidence_url" };
@@ -103,6 +254,119 @@ describe("atomic append-only status import", () => {
     expect(invalid.counts.errors).toBe(7);
     for (const row of invalid.rows) expect(row.errors.join()).toContain("HTTP(S)");
     await expect(statusCommit(invalid.id)).rejects.toThrow("žádný řádek");
+  });
+  it("uses only latest-day precision to select agency overview candidates while preserving history", async () => {
+    const { id: promotionId, revisionId } = await prepareStatusPromotion();
+    const storeId = (await engine.query<{ id: string }>(
+      "SELECT store_id AS id FROM promotion_revision_stores WHERE promotion_revision_id=$1", [revisionId],
+    )).rows[0].id;
+    async function insertObservation(
+      promotionId: string,
+      revisionId: string,
+      status: "OK" | "ISSUE",
+      sourceRecordId: string,
+      precision: "DATE" | "TIMESTAMP",
+      observedDate: string,
+      observedAt: string | null,
+      revisionKnown = true,
+      metadata = { source: "synthetic", reason: null as string | null, evidence: null as string | null },
+    ) {
+      const batchId = randomUUID();
+      const observationId = randomUUID();
+      await engine.query("BEGIN");
+      try {
+        await engine.query(`INSERT INTO status_import_batches
+          (id,workspace_id,created_by,source_system,mapping_snapshot,mapping_version,parsing_snapshot,file_sha256,received_at)
+          VALUES ($1,$2,$3,$4,'{}',1,'{}',repeat('a',64),now())`, [batchId, workspace, agencyCoordinator, metadata.source]);
+        await engine.query("INSERT INTO status_import_rows (batch_id,workspace_id,row_no,feedback) VALUES ($1,$2,2,'{}')", [batchId, workspace]);
+        await engine.query("UPDATE status_import_batches SET sealed=true WHERE id=$1", [batchId]);
+        await engine.query(`INSERT INTO status_observations
+          (id,workspace_id,promotion_id,revision_id,store_id,batch_id,row_no,source_system,source_record_id,content_hash,dedup_key,
+           source_status,status,observed_at,observed_date,time_precision,original_time,original_timezone,revision_known,received_at,
+           correction_of,correction_reason,evidence_url,reason_code,reason_text)
+          SELECT $1,$2,$3,$4,$5,$6,2,$13,$7,repeat('b',64),$7,$8,$8,$9::timestamptz,$10::date,$11,$10,$12,$17,
+            received_at,NULL,NULL,$14,$15,$16 FROM status_import_batches WHERE id=$6`,
+          [observationId, workspace, promotionId, (await engine.query<{ id: string }>("SELECT accepted_revision_id AS id FROM promotions WHERE id=$1", [promotionId])).rows[0].id,
+            storeId, batchId, sourceRecordId, status, observedAt, observedDate, precision, precision === "TIMESTAMP" ? "Z" : null,
+            metadata.source, metadata.evidence, "REASON", metadata.reason, revisionKnown]);
+        await engine.query("UPDATE status_import_batches SET status='COMMITTED',version=2,committed_at=now(),committed_by=$2,commit_key=$3 WHERE id=$1",
+          [batchId, agencyCoordinator, randomUUID()]);
+        await engine.query("COMMIT");
+      } catch (error) {
+        await engine.query("ROLLBACK");
+        throw error;
+      }
+    }
+
+    await insertObservation(promotionId, revisionId, "OK", "old-date", "DATE", "2026-01-01", null, false);
+    await insertObservation(promotionId, revisionId, "OK", "earlier-timestamp", "TIMESTAMP", "2026-01-03", "2026-01-03T09:00:00Z", false);
+    await insertObservation(promotionId, revisionId, "ISSUE", "latest-timestamp", "TIMESTAMP", "2026-01-03", "2026-01-03T10:00:00Z");
+    const latest = await listStatusObservations(db, agencyCoordinator, workspace);
+    expect(latest.observations).toHaveLength(1);
+    expect(latest.observations[0]).toMatchObject({
+      status: "ISSUE", conflict: false, metadataAmbiguous: false, observedAt: new Date("2026-01-03T10:00:00Z"),
+      observedDate: "2026-01-03", revisionKnown: true, sourceRecordId: "latest-timestamp",
+    });
+    const history = await listStatusObservations(db, agencyCoordinator, workspace, 1, true);
+    expect(history.observations).toHaveLength(3);
+    expect(history.observations.find((row) => row.sourceRecordId === "earlier-timestamp")).toMatchObject({
+      status: "OK", conflict: false, metadataAmbiguous: false, revisionKnown: false,
+    });
+    expect(history.observations.find((row) => row.sourceRecordId === "latest-timestamp")).toMatchObject({
+      status: "ISSUE", conflict: false, metadataAmbiguous: false, revisionKnown: true,
+    });
+
+    const newestDatePrecision = await prepareStatusPromotion("IMPORT-002");
+    await insertObservation(newestDatePrecision.id, newestDatePrecision.revisionId, "OK", "older-date", "DATE", "2026-01-01", null);
+    await insertObservation(newestDatePrecision.id, newestDatePrecision.revisionId, "OK", "same-day-date", "DATE", "2026-01-03", null);
+    await insertObservation(newestDatePrecision.id, newestDatePrecision.revisionId, "ISSUE", "same-day-timestamp", "TIMESTAMP", "2026-01-03", "2026-01-03T10:00:00Z");
+    const datePrecisionOverview = await listStatusObservations(db, agencyCoordinator, workspace);
+    expect(datePrecisionOverview.observations.find((row) => row.promotionCode === "IMPORT-002")).toMatchObject({
+      status: null, conflict: true, metadataAmbiguous: true, observedAt: null, observedDate: "2026-01-03",
+    });
+    const datePrecisionHistory = await listStatusObservations(db, agencyCoordinator, workspace, 1, true);
+    const datePrecisionEvents = datePrecisionHistory.observations.filter((row) => row.promotionCode === "IMPORT-002");
+    expect(datePrecisionEvents).toHaveLength(3);
+    expect(datePrecisionEvents.find((row) => row.sourceRecordId === "older-date")).toMatchObject({
+      conflict: false, metadataAmbiguous: false, revisionKnown: true,
+    });
+    expect(datePrecisionEvents.filter((row) => row.sourceRecordId !== "older-date").every(
+      (row) => row.conflict && row.metadataAmbiguous,
+    )).toBe(true);
+    await assignAgencyCoordinator(db, agencyAdmin, { workspaceSlug: "approval-client-b", email: "agency-coordinator@example.test" });
+    await expect(listStatusObservations(db, agencyCoordinator, foreignWorkspace)).resolves.toMatchObject({ observations: [] });
+    await expect(listStatusObservations(db, unassignedCoordinator, workspace)).rejects.toBeInstanceOf(ImportForbiddenError);
+  });
+  it("masks non-conflicting DATE/TIMESTAMP candidate metadata without changing the shared status", async () => {
+    const promotion = await prepareStatusPromotion();
+    const observedDate = "2026-01-13";
+    const storeId = (await engine.query<{ id: string }>(
+      "SELECT store_id AS id FROM promotion_revision_stores WHERE promotion_revision_id=$1 LIMIT 1", [promotion.revisionId],
+    )).rows[0].id;
+    async function insert(source: string, precision: "DATE" | "TIMESTAMP", observedAt: string | null, reason: string, evidence: string) {
+      const batchId = randomUUID();
+      await engine.query("BEGIN");
+      await engine.query(`INSERT INTO status_import_batches
+        (id,workspace_id,created_by,source_system,mapping_snapshot,mapping_version,parsing_snapshot,file_sha256,received_at)
+        VALUES ($1,$2,$3,$4,'{}',1,'{}',repeat('a',64),now())`, [batchId, workspace, agencyCoordinator, source]);
+      await engine.query("INSERT INTO status_import_rows (batch_id,workspace_id,row_no,feedback) VALUES ($1,$2,2,'{}')", [batchId, workspace]);
+      await engine.query("UPDATE status_import_batches SET sealed=true WHERE id=$1", [batchId]);
+      await engine.query(`INSERT INTO status_observations
+        (workspace_id,promotion_id,revision_id,store_id,batch_id,row_no,source_system,source_record_id,content_hash,dedup_key,source_status,status,observed_at,observed_date,time_precision,original_time,original_timezone,revision_known,received_at,reason_code,reason_text,evidence_url)
+        SELECT $1,$2,$3,$4,$5,2,$6,$7,repeat('b',64),$7,'OK','OK',$8::timestamptz,$9::date,$10,$9,$11,true,received_at,'OTHER',$12,$13
+        FROM status_import_batches WHERE id=$5`,
+        [workspace, promotion.id, promotion.revisionId, storeId, batchId, source, randomUUID(), observedAt, observedDate, precision, precision === "TIMESTAMP" ? "Z" : null, reason, evidence]);
+      await engine.query("UPDATE status_import_batches SET status='COMMITTED',version=2,committed_at=now(),committed_by=$2,commit_key=$3 WHERE id=$1", [batchId, agencyCoordinator, randomUUID()]);
+      await engine.query("COMMIT");
+    }
+    await insert("source-date", "DATE", null, "Date reason", "https://example.test/date");
+    await insert("source-timestamp", "TIMESTAMP", "2026-01-13T10:00:00Z", "Timestamp reason", "https://example.test/time");
+    const current = (await listStatusObservations(db, agencyCoordinator, workspace)).observations;
+    expect(current).toHaveLength(1);
+    expect(current[0]).toMatchObject({ id: null, status: "OK", conflict: false, metadataAmbiguous: true, observedAt: null, observedDate, sourceSystem: null, sourceRecordId: null, importedAt: null, receivedAt: null, committedBy: null, reasonCode: null, reasonText: null, evidenceUrl: null });
+    const history = (await listStatusObservations(db, agencyCoordinator, workspace, 1, true)).observations;
+    expect(history).toHaveLength(2);
+    expect(history.every((row) => row.metadataAmbiguous && row.status === "OK" && row.id && row.sourceSystem && row.sourceRecordId && row.evidenceUrl && row.reasonText)).toBe(true);
   });
   it("previews without observations, freezes mapping and labels missing revision; deduplicates file/reimport and retries", async () => {
     await prepareStatusPromotion();

@@ -1,0 +1,7 @@
+.attachments { margin: 24px 0; padding: 20px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.list { display: grid; gap: 12px; padding-left: 20px; }
+.list li { overflow-wrap: anywhere; }
+.list button { margin-left: 12px; }
+.upload { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.upload input { max-width: 100%; }
+.attachments :is(button, input, select, a):focus-visible { outline: 3px solid #285fbd; outline-offset: 3px; }

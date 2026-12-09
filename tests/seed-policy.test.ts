@@ -98,6 +98,7 @@ describe("demo seed policy", () => {
       const result = spawnSync(process.execPath, ["--import", tsxLoader, setupScript, "--repair-database-port"], {
         cwd: directory,
         encoding: "utf8",
+        timeout: 25_000,
       });
       const output = `${result.stdout}\n${result.stderr}`;
 
@@ -110,7 +111,7 @@ describe("demo seed policy", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("rejects a valid non-PostgreSQL DATABASE_URL before modifying .env without disclosing credentials", async () => {
     const directory = await mkdtemp(join(tmpdir(), "promopilot-local-setup-"));
@@ -127,6 +128,7 @@ describe("demo seed policy", () => {
       const result = spawnSync(process.execPath, ["--import", tsxLoader, setupScript, "--repair-database-port"], {
         cwd: directory,
         encoding: "utf8",
+        timeout: 25_000,
       });
       const output = `${result.stdout}\n${result.stderr}`;
 
@@ -139,7 +141,7 @@ describe("demo seed policy", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("accepts an explicitly enabled local configuration without logging credentials", () => {
     const config = resolveDemoSeedConfig(localEnvironment);

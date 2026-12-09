@@ -18,6 +18,11 @@ export const migrationNames = [
   "011_revision_operations.sql",
   "012_versioned_exports.sql",
   "013_status_imports.sql",
+  "014_status_observation_corrections.sql",
+  "015_status_import_profiles.sql",
+  "016_revision_attachments.sql",
+  "017_membership_chain_scopes.sql",
+  "018_restrict_scoped_chain_deletion.sql",
 ];
 
 export async function applyMigrations(

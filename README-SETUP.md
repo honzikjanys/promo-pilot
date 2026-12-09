@@ -4,6 +4,7 @@
 
 - Windows 10/11, Node.js 24 a npm (ověřeno s Node.js 24.13.0 a npm 11.6.2; projekt verzi runtime v `package.json` nevynucuje).
 - Docker Desktop se spuštěným Docker Compose pluginem; lokální databáze je PostgreSQL 17 v Compose službě `postgres`.
+- Databázový port Compose se zveřejňuje pouze na `127.0.0.1`.
 - PowerShell 7 (`pwsh`), pokud použiješ `scripts/db-local.ps1`.
 
 V kořeni repozitáře spusť `npm install`. Příkaz respektuje existující `package-lock.json`.
@@ -16,6 +17,39 @@ V kořeni repozitáře spusť `npm install`. Příkaz respektuje existující `p
 4. `npm run db:migrate` aplikuje dosud nepoužité migrace.
 5. `npm run db:seed` vloží syntetická demo data. Je povolen jen mimo `NODE_ENV=production`, s `DEMO_SEED_ENABLED=true` a lokální `DATABASE_URL` (`localhost`, `127.0.0.1` nebo `::1`). Výpis obsahuje demo e-maily, nikdy heslo.
 6. `npm run dev` spustí Next.js; otevři `http://localhost:3000`.
+
+### Průběžný smoke test UI
+
+`npm run test:smoke` spustí Next.js a ověří přihlašovací obrazovku v Chromium. Používá pouze syntetickou lokální konfiguraci a stránku nepřihlašuje ani nemění databázi. Pro první běh nainstaluj prohlížeč příkazem `npx playwright install chromium`.
+
+Pro přihlášený průchod vytvoř samostatnou syntetickou databázi. Následující PowerShell příkazy používají oddělený Compose projekt, port 55555 a náhodná hesla; nespouštěj je proti běžné vývojové ani produkční databázi:
+
+```powershell
+$dbBytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Fill($dbBytes)
+$dbPassword = [Convert]::ToHexString($dbBytes)
+$seedBytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Fill($seedBytes)
+$seedPassword = [Convert]::ToHexString($seedBytes)
+$env:POSTGRES_PORT = "55555"
+$env:POSTGRES_PASSWORD = $dbPassword
+$env:DATABASE_URL = "postgresql://promopilot:$dbPassword@127.0.0.1:55555/promopilot"
+$env:NODE_ENV = "development"
+$env:DEMO_SEED_ENABLED = "true"
+$env:DEMO_SEED_PASSWORD = $seedPassword
+$env:PROMOPILOT_E2E_DATABASE_URL = $env:DATABASE_URL
+$env:PROMOPILOT_E2E_DEMO_PASSWORD = $seedPassword
+docker compose -p promo-pilot-verification up -d --wait postgres
+npm run db:migrate
+npm run db:seed
+npm run db:reset-demo-passwords
+npm run db:seed-questionnaires
+npm run test:smoke
+```
+
+DB-backed smoke ověří přihlášení syntetického účtu a zobrazení promo akce `NS-DEMO-001`. Konfigurace odmítne jiný host, port, databázi nebo uživatele; přesto používej pouze databázi vytvořenou výše. Po ověření lze odstranit pouze tento testovací projekt a jeho volume příkazem `docker compose -p promo-pilot-verification down --volumes`. Tento příkaz smaže data uvedeného testovacího projektu; nikdy jej nepoužívej pro běžný `promo-pilot` projekt.
+
+Při opakování ve stejné PowerShell relaci znovu použij již nastavené proměnné a znovu spusť migrace, seed, reset demo hesla a smoke test. Nově vygenerované heslo nelze použít se starým PostgreSQL volume bez jeho explicitní rotace; pro čistý běh v nové relaci nejprve odstraň pouze testovací projekt příkazem uvedeným výše a pak vytvoř novou databázi.
 
 Pokud se po změně `DEMO_SEED_PASSWORD` již vytvořené demo účty nepřihlásí novým heslem, spusť `npm run db:reset-demo-passwords`. Příkaz synchronizuje hash hesla pouze pro oba rezervované demo účty; vyžaduje `DEMO_SEED_ENABLED=true`, neprázdné `DEMO_SEED_PASSWORD`, prostředí mimo produkci a PostgreSQL na loopback adrese. Před změnou ověří oba účty i jejich členství v přesně určených demo workspaces v jedné transakci. Nemění ostatní data ani účty. Heslo ani jeho hash se nevypisují. Před spuštěním ověř, že jde o tvoji lokální databázi.
 

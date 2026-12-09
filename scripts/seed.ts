@@ -65,9 +65,9 @@ try {
         const contentHash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
         const revision = await connection.query<{ id: string }>(
           `INSERT INTO promotion_revisions
-             (promotion_id, workspace_id, revision_no, title, product_name,
+             (promotion_id, workspace_id, revision_no, revision_operation, title, product_name,
               promotion_type, start_date, end_date, snapshot, content_hash, created_by)
-           VALUES ($1, $2, 1, $3, $4, $5, $6::date, $7::date, $8::jsonb, $9, $10)
+           VALUES ($1, $2, 1, 'CREATE', $3, $4, $5, $6::date, $7::date, $8::jsonb, $9, $10)
            RETURNING id`,
           [promotion.rows[0].id, workspaceId, snapshot.title, snapshot.productName,
             snapshot.type, snapshot.startDate, snapshot.endDate,

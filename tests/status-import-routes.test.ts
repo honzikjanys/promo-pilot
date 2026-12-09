@@ -9,11 +9,13 @@ vi.mock("@/lib/status-import-service", async (original) => ({
   ...await original<typeof import("@/lib/status-import-service")>(),
   requireImportAssignment: vi.fn(), inspectStatusImport: vi.fn(), previewStatusImport: vi.fn(), commitStatusImport: vi.fn(),
   getStatusImport: vi.fn(), listImportWorkspaces: vi.fn(), listStatusImports: vi.fn(), listStatusObservations: vi.fn(),
+  listImportProfiles: vi.fn(), saveImportProfile: vi.fn(),
 }));
 import * as service from "@/lib/status-import-service";
 import * as importsRoute from "@/app/api/v1/agency/imports/route";
 import * as batchRoute from "@/app/api/v1/agency/imports/[batchId]/route";
 import * as commitRoute from "@/app/api/v1/agency/imports/[batchId]/commit/route";
+import * as profilesRoute from "@/app/api/v1/agency/imports/profiles/route";
 const workspaceId = "40000000-0000-4000-8000-000000000001";
 const batchId = "40000000-0000-4000-8000-000000000002";
 const context = { params: Promise.resolve({ batchId }) };
@@ -45,6 +47,24 @@ afterEach(() => {
 });
 
 describe("status import HTTP contract", () => {
+  it("protects profile reads and writes and reports conflicts privately", async () => {
+    const profileUrl = `http://localhost/api/v1/agency/imports/profiles?workspaceId=${workspaceId}`;
+    expect((await profilesRoute.GET(new Request(profileUrl))).status).toBe(401);
+    expect((await profilesRoute.POST(new Request(profileUrl, { method: "POST", body: "{}" }))).status).toBe(401);
+    auth.userId = "coordinator";
+    vi.mocked(service.listImportProfiles).mockRejectedValue(new service.ImportForbiddenError("Nepřiřazený prostor."));
+    expect((await profilesRoute.GET(new Request(profileUrl))).status).toBe(403);
+    vi.mocked(service.requireImportAssignment).mockRejectedValue(new service.ImportForbiddenError("Nepřiřazený prostor."));
+    expect((await profilesRoute.POST(new Request(profileUrl, { method: "POST", body: "{}" }))).status).toBe(403);
+    expect(service.saveImportProfile).not.toHaveBeenCalled();
+    vi.mocked(service.requireImportAssignment).mockResolvedValue();
+    vi.mocked(service.saveImportProfile).mockRejectedValue(new service.ImportConflictError("Profil se změnil."));
+    const headers = { "Content-Type": "application/json" };
+    expect((await profilesRoute.PUT(new Request(`${profileUrl}&profileId=${batchId}`, { method: "PUT", headers, body: "{}" }))).status).toBe(409);
+    expect((await profilesRoute.POST(new Request(profileUrl, { method: "POST", headers, body: "{" }))).status).toBe(400);
+    expect((await profilesRoute.POST(new Request(profileUrl, { method: "POST", headers, body: "x".repeat(65537) }))).status).toBe(400);
+    expect((await profilesRoute.POST(new Request(profileUrl, { method: "POST", body: "{}" }))).status).toBe(400);
+  });
   it("keeps malformed JSON, missing batches and unexpected failures private", async () => {
     auth.userId = "coordinator";
     const malformed = new Request(url, { method: "POST", body: "{" });
@@ -94,6 +114,24 @@ describe("status import HTTP contract", () => {
     expect(service.commitStatusImport).toHaveBeenCalledWith({}, "coordinator", batchId, command);
     vi.mocked(service.commitStatusImport).mockRejectedValue(new service.ImportConflictError("Rozsah se změnil."));
     expect((await commitRoute.POST(commitRequest(), context)).status).toBe(409);
+  });
+  it("passes the explicit correction target and reason from upload to preview", async () => {
+    auth.userId = "coordinator";
+    const correction = { expectedObservationId: "40000000-0000-4000-8000-000000000004", reason: "Oprava chybného statusu." };
+    const mapping = { version: 1, sourceSystem: "synthetic", columns: {}, statuses: {}, mode: "ATOMIC", timeContract: "ISO_DATE_OR_OFFSET", correction };
+    vi.mocked(service.previewStatusImport).mockResolvedValue({ id: batchId } as Awaited<ReturnType<typeof service.previewStatusImport>>);
+    expect((await importsRoute.POST(upload({ action: "preview", mapping: JSON.stringify(mapping) }))).status).toBe(201);
+    expect(service.previewStatusImport).toHaveBeenCalledWith({}, "coordinator", workspaceId, expect.any(Buffer), expect.any(Object), mapping);
+  });
+  it("passes the Excel interpretation to the validated preview service", async () => {
+    auth.userId = "coordinator";
+    const body = new FormData();
+    const mapping = { xlsxTime: { precision: "TIMESTAMP", offset: "+02:00" } };
+    body.set("file", new File(["synthetic"], "status.xlsx"));
+    body.set("action", "preview"); body.set("format", "XLSX"); body.set("worksheet", "Statusy"); body.set("mapping", JSON.stringify(mapping));
+    vi.mocked(service.previewStatusImport).mockResolvedValue({ id: batchId } as Awaited<ReturnType<typeof service.previewStatusImport>>);
+    expect((await importsRoute.POST(new Request(url, { method: "POST", body }))).status).toBe(201);
+    expect(service.previewStatusImport).toHaveBeenCalledWith({}, "coordinator", workspaceId, expect.any(Buffer), expect.objectContaining({ format: "XLSX", worksheet: "Statusy" }), mapping);
   });
   it("keeps workspace-scoped history paginated and private", async () => {
     auth.userId = "coordinator";

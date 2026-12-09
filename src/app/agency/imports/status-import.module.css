@@ -1,5 +1,6 @@
 .portal { display: grid; gap: 20px; min-width: 0; }
 .portal > label { max-width: 460px; }
+.portal section { min-width: 0; overflow-wrap: anywhere; }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 16px 0; }
 .grid label { min-width: 0; overflow-wrap: anywhere; }
 .grid input, .grid select { min-width: 0; }
