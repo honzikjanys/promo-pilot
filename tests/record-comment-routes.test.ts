@@ -10,7 +10,7 @@ vi.mock("@/lib/db", () => ({ database: {
     return state.db!.connect();
   },
 } }));
-import * as promotions from "@/app/api/v1/promotions/[promotionId]/comments/route";
+import * as promotions from "@/app/api/v1/promotions/[id]/comments/route";
 import * as stores from "@/app/api/v1/stores/[storeId]/comments/route";
 
 let f: Awaited<ReturnType<typeof commentFixture>>;
@@ -26,7 +26,7 @@ describe("authenticated record comment HTTP with synthetic PGlite data", () => {
 
   it("authenticates both GET/POST routes and exposes no mutation verbs", async () => {
     const contexts = [
-      [promotions, { params: Promise.resolve({ promotionId: f.single.id }) }],
+      [promotions, { params: Promise.resolve({ id: f.single.id }) }],
       [stores, { params: Promise.resolve({ storeId: f.store.id }) }],
     ] as const;
     for (const [route, context] of contexts) {
@@ -45,10 +45,10 @@ describe("authenticated record comment HTTP with synthetic PGlite data", () => {
   it("posts both visibility classes and never serializes hidden IDs/body/sequence to clients", async () => {
     for (const target of ["promotions", "stores"] as const) {
       const get = (page = "") => target === "promotions"
-        ? promotions.GET(request("GET", undefined, page), { params: Promise.resolve({ promotionId: f.single.id }) })
+        ? promotions.GET(request("GET", undefined, page), { params: Promise.resolve({ id: f.single.id }) })
         : stores.GET(request("GET", undefined, page), { params: Promise.resolve({ storeId: f.store.id }) });
       const post = (body: unknown) => target === "promotions"
-        ? promotions.POST(request("POST", body), { params: Promise.resolve({ promotionId: f.single.id }) })
+        ? promotions.POST(request("POST", body), { params: Promise.resolve({ id: f.single.id }) })
         : stores.POST(request("POST", body), { params: Promise.resolve({ storeId: f.store.id }) });
       state.userId = f.coordinator;
       const hidden = await post({ text: "Neveřejný obsah agentury.", visibility: "AGENCY_INTERNAL" });
@@ -83,8 +83,8 @@ describe("authenticated record comment HTTP with synthetic PGlite data", () => {
     state.userId = f.requester;
     expect((await stores.POST(request("POST", { text: "Interní podvržený komentář.", visibility: "AGENCY_INTERNAL" }), context)).status).toBe(403);
     state.userId = f.scoped;
-    const denied = await promotions.GET(request(), { params: Promise.resolve({ promotionId: f.mixed.id }) });
-    const missing = await promotions.GET(request(), { params: Promise.resolve({ promotionId: "00000000-0000-4000-8000-000000000000" }) });
+    const denied = await promotions.GET(request(), { params: Promise.resolve({ id: f.mixed.id }) });
+    const missing = await promotions.GET(request(), { params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000000" }) });
     expect(denied.status).toBe(404);
     expect(await denied.json()).toEqual(await missing.json());
     state.userId = f.agencyAdmin;

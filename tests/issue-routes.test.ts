@@ -16,7 +16,7 @@ vi.mock("@/lib/issue-service", async (original) => ({
 }));
 import * as service from "@/lib/issue-service";
 import * as catalogRoute from "@/app/api/v1/reason-catalog/route";
-import * as promotionIssuesRoute from "@/app/api/v1/promotions/[promotionId]/issues/route";
+import * as promotionIssuesRoute from "@/app/api/v1/promotions/[id]/issues/route";
 import * as issueRoute from "@/app/api/v1/issues/[issueId]/route";
 import * as agencyIssuesRoute from "@/app/api/v1/agency/issues/route";
 
@@ -56,19 +56,19 @@ describe("issue HTTP routes", () => {
     vi.mocked(service.listIssueCandidates).mockResolvedValue({ candidates: [], page: 2, hasMore: true });
     const response = await promotionIssuesRoute.GET(new Request(
       `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=2`,
-    ), { params: Promise.resolve({ promotionId }) });
+    ), { params: Promise.resolve({ id: promotionId }) });
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({ candidates: [], page: 2, hasMore: true });
     expect(service.listIssueCandidates).toHaveBeenCalledWith({}, "client-user", promotionId, 2);
     const invalid = await promotionIssuesRoute.GET(new Request(
       `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=0`,
-    ), { params: Promise.resolve({ promotionId }) });
+    ), { params: Promise.resolve({ id: promotionId }) });
     expect(invalid.status).toBe(400);
     vi.mocked(service.listIssueCandidates).mockRejectedValue(new service.IssueNotFound());
     const denied = await promotionIssuesRoute.GET(new Request(
       `http://localhost/api/v1/promotions/${promotionId}/issues?resource=candidates&page=2`,
-    ), { params: Promise.resolve({ promotionId }) });
+    ), { params: Promise.resolve({ id: promotionId }) });
     expect(denied.status).toBe(404);
   });
   it("requires authentication and marks catalog reads private", async () => {
@@ -88,7 +88,7 @@ describe("issue HTTP routes", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{",
-    }), { params: Promise.resolve({ promotionId }) });
+    }), { params: Promise.resolve({ id: promotionId }) });
     expect(invalidJson.status).toBe(400);
     expect(service.createCurrentIssue).not.toHaveBeenCalled();
 
@@ -98,7 +98,7 @@ describe("issue HTTP routes", () => {
     const response = await promotionIssuesRoute.POST(new Request(url, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ observationId: issueId }),
-    }), { params: Promise.resolve({ promotionId }) });
+    }), { params: Promise.resolve({ id: promotionId }) });
     expect(response.status).toBe(201);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(service.createCurrentIssue).toHaveBeenCalledWith({}, "client-user", promotionId, { observationId: issueId });
@@ -142,7 +142,7 @@ describe("issue HTTP routes", () => {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ observationId: issueId }),
       },
-    ), { params: Promise.resolve({ promotionId }) });
+    ), { params: Promise.resolve({ id: promotionId }) });
     expect(response.status).toBe(409);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({

@@ -229,7 +229,7 @@ export default async function PromotionDetailPage({
         <IssuePanel promotionId={id} canWrite={canEdit} initialData={issueData} />
         <RecordComments target="promotions" targetId={id} />
         <Attachments
-          key={promotion.revisionId}
+          key={`attachments-${promotion.revisionId}`}
           promotionId={promotion.id}
           currentRevisionId={promotion.revisionId}
           revisions={Array.from(new Map([
@@ -241,7 +241,7 @@ export default async function PromotionDetailPage({
           editable={canEdit && !currentApproval && !approvalPending && !currentAgencyOpen && promotion.revisionOperation !== "CANCEL"}
         />
         <ApprovalWorkflowPanel
-          key={promotion.revisionId}
+          key={`approval-${promotion.revisionId}`}
           promotionId={promotion.id}
           workspaceId={promotion.workspaceId}
           promotionType={promotion.type as (typeof promotionTypes)[number]}

@@ -4,18 +4,18 @@ import { addRecordComment, listRecordComments, CommentForbidden, CommentInputErr
 import { issueJsonBody, privateIssueJson, issueApiError } from "@/lib/issue-http";
 import { IssueInputError } from "@/lib/issue-service";
 
-type Context = { params: Promise<{ promotionId: string }> };
+type Context = { params: Promise<{ id: string }> };
 
 async function handle(request: Request, context: Context, write: boolean) {
   try {
     const userId = await currentUserId();
     if (!userId) return issueApiError(401, "UNAUTHENTICATED", "Nejprve se přihlaste.");
-    const { promotionId } = await context.params;
+    const { id } = await context.params;
     if (write) return privateIssueJson({
-      comment: await addRecordComment(database, userId, "promotions", promotionId, await issueJsonBody(request)),
+      comment: await addRecordComment(database, userId, "promotions", id, await issueJsonBody(request)),
     }, 201);
     return privateIssueJson(await listRecordComments(
-      database, userId, "promotions", promotionId, Number(new URL(request.url).searchParams.get("page") ?? 1),
+      database, userId, "promotions", id, Number(new URL(request.url).searchParams.get("page") ?? 1),
     ));
   } catch (error) {
     if (error instanceof CommentNotFound) return issueApiError(404, "NOT_FOUND", "Záznam nebyl nalezen.");

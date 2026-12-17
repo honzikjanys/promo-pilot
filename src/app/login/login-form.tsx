@@ -34,7 +34,7 @@ export function LoginForm() {
   }
 
   return (
-    <form className="form-stack" onSubmit={submit}>
+    <form className="form-stack" method="post" onSubmit={submit}>
       <label>
         E-mail
         <input autoComplete="username" name="email" type="email" required />

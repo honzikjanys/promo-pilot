@@ -10,6 +10,7 @@ test("login screen renders in the browser", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Přihlášení" })).toBeVisible();
   await expect(page.getByLabel("E-mail")).toBeVisible();
   await expect(page.getByLabel("Heslo")).toBeVisible();
+  await expect(page.locator("form")).toHaveJSProperty("method", "post");
   await expect(page.getByRole("button", { name: "Přihlásit se" })).toBeVisible();
 });
 
